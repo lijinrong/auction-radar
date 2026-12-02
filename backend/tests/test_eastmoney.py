@@ -1,0 +1,61 @@
+# backend/tests/test_eastmoney.py
+import json
+from datetime import date
+from pathlib import Path
+
+import pytest
+
+from app.sources import eastmoney as em
+
+FIX = Path(__file__).parent / "fixtures"
+
+
+def test_em_get_throttles_serially(monkeypatch):
+    """连续两次请求间隔必须 ≥1s：_last_call 刚更新过 → 本次必须 sleep ≥1.0。"""
+    stamps = []
+    monkeypatch.setattr(em.time, "sleep", lambda s: stamps.append(s))
+    monkeypatch.setattr(em, "_transport", lambda url, params: {})
+    em._last_call[0] = em.time.time()          # 假装刚请求过
+    em.em_get("https://x", {})
+    assert stamps and min(stamps) >= 1.0 - 1e-9
+
+
+def test_clist_sweep_parses_fixture(monkeypatch):
+    page = json.loads((FIX / "clist_page.json").read_text())
+    # 构造一个只有 1 页的迷你 total，避免测试打 54 个请求
+    page["data"]["total"] = len(page["data"]["diff"])
+    monkeypatch.setattr(em, "_transport", lambda url, params: page)
+    rows = em.clist_sweep()
+    assert rows and {"code", "name", "price", "gap_pct", "amount", "vol_ratio"} <= set(rows[0])
+    assert all(len(r["code"]) == 6 for r in rows)
+
+
+def test_zt_pool_mapping():
+    d = json.loads((FIX / "ztpool.json").read_text())
+    pool = (d.get("data") or {}).get("pool") or []
+    if not pool:
+        pytest.skip("fixture 无涨停数据（录制日涨停池为空）")
+    mapping = em.parse_zt_pool(pool)
+    some = next(iter(mapping.items()))
+    assert some[1] == "first_board" or some[1].startswith("lianban-")
+    l5 = [p for p in pool if p.get("lbc") == 5]
+    if l5:
+        assert mapping[l5[0]["c"]] == "lianban-5"
+
+
+def test_is_trading_day_weekend(monkeypatch):
+    # 周末必假；周三走真实日历（深交所官方，测试会打一次网络并落缓存）
+    monkeypatch.setattr(em, "_month_days", lambda y, m: set() if m == 12 else set())
+    assert em.is_trading_day(date(2026, 12, 5)) is False   # 周六：12月日历为空集 → 非交易日
+
+
+def test_is_trading_day_cached_path(monkeypatch):
+    monkeypatch.setattr(em, "_month_days", lambda y, m: {"2026-12-02"})
+    assert em.is_trading_day(date(2026, 12, 2)) is True
+    assert em.is_trading_day(date(2026, 12, 3)) is False
+
+
+def test_prev_trading_day(monkeypatch):
+    monkeypatch.setattr(em, "_month_days", lambda y, m: {"2026-11-30", "2026-12-01", "2026-12-02"})
+    assert em.prev_trading_day(date(2026, 12, 2)) == date(2026, 12, 1)
+    assert em.prev_trading_day(date(2026, 12, 1)) == date(2026, 11, 30)

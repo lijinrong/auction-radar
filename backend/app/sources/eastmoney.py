@@ -1,0 +1,135 @@
+# backend/app/sources/eastmoney.py
+"""东财 push2(clist 全市场) + push2ex(涨停池)，经 em_get 串行限流；深交所交易日历。
+
+限流铁律（a-stock-data skill 实测）：东财串行、间隔 ≥1s+抖动、禁并发。
+M0 实测本网络 push2 有连接级重置 → clist_sweep 支持 hosts 回退，但**实时轮次只用
+push2**（push2delay 延迟约 15 分钟，竞价时段拿到的是盘前数据，不可用于实时发现层）。
+"""
+import json
+import random
+import time
+import urllib.request
+from datetime import date, timedelta
+from pathlib import Path
+from typing import Callable, Optional
+from urllib.parse import urlencode
+
+DATA_DIR = Path(__file__).resolve().parents[2] / "data"
+_last_call = [0.0]
+EM_MIN_INTERVAL = 1.0
+_UA = {"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36"}
+
+
+def _transport(url: str, params: dict) -> dict:
+    req = urllib.request.Request(url + "?" + urlencode(params), headers=_UA)
+    return json.loads(urllib.request.urlopen(req, timeout=15).read())
+
+
+def em_get(url: str, params: dict,
+           _transport: Optional[Callable[[str, dict], dict]] = None) -> dict:
+    _t = _transport or globals()["_transport"]
+    wait = EM_MIN_INTERVAL - (time.time() - _last_call[0])
+    if wait > 0:
+        time.sleep(wait + random.uniform(0.1, 0.4))
+    try:
+        return _t(url, params)
+    finally:
+        _last_call[0] = time.time()
+
+
+_CLIST_PATH = "/api/qt/clist/get"
+_FS_ALL_A = "m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23"      # 深主板+创业板+沪主板+科创板，不含北交所
+_FIELDS = "f12,f13,f14,f2,f3,f6,f10,f18,f21"
+_CLIST_HOSTS = ("push2.eastmoney.com",)              # 实时轮次只用 push2（见模块 docstring）
+
+
+def _num(v) -> Optional[float]:
+    if v in ("-", None, ""):
+        return None
+    return float(v)
+
+
+def clist_sweep(_transport: Optional[Callable] = None,
+                hosts: tuple = _CLIST_HOSTS) -> list:
+    """全市场快照分页扫描。rows: {code,name,price,prev_close,gap_pct,amount(元),vol_ratio,float_mcap(亿)}。"""
+    last_err: Exception | None = None
+    for host in hosts:
+        try:
+            return _sweep_host(f"https://{host}{_CLIST_PATH}", _transport)
+        except Exception as e:                        # noqa: BLE001 — 回退到下一个域名
+            last_err = e
+    raise RuntimeError(f"clist 全部域名失败: {last_err}")
+
+
+def _sweep_host(url: str, _transport: Optional[Callable]) -> list:
+    rows: list = []
+    pn, total = 1, None
+    while True:
+        d = em_get(url, {"pn": pn, "pz": 100, "po": 1, "np": 1, "fltt": 2, "invt": 2,
+                         "fid": "f6", "fs": _FS_ALL_A, "fields": _FIELDS}, _transport=_transport)
+        data = d.get("data") or {}
+        total = total or data.get("total", 0)
+        diff = data.get("diff") or []
+        for it in diff:
+            price, prev = _num(it.get("f2")), _num(it.get("f18"))
+            gap = (price / prev - 1) * 100 if price and prev else (_num(it.get("f3")) or 0.0)
+            rows.append({"code": str(it["f12"]), "name": it.get("f14", ""),
+                         "price": price or 0.0, "prev_close": prev or 0.0,
+                         "gap_pct": round(gap, 2),
+                         "amount": _num(it.get("f6")) or 0.0,
+                         "vol_ratio": _num(it.get("f10")),
+                         "float_mcap": _num(it.get("f21"))})
+        if len(rows) >= total or not diff:
+            return rows
+        pn += 1
+
+
+def parse_zt_pool(pool: list) -> dict:
+    """涨停池原始行 → {code: "first_board" | "lianban-N"}。"""
+    out: dict = {}
+    for p in pool:
+        lbc = p.get("lbc", 0)
+        out[p["c"]] = "first_board" if lbc <= 1 else f"lianban-{lbc}"
+    return out
+
+
+def zt_pool(date_yyyymmdd: str,
+            _transport: Optional[Callable] = None) -> dict:
+    d = em_get("https://push2ex.eastmoney.com/getTopicZTPool",
+               {"ut": "7eea3edcaed734bea9cbfc24409ed989", "dpt": "wz.ztzt",
+                "Pageindex": 0, "pagesize": 10000, "sort": "fbt:asc", "date": date_yyyymmdd},
+               _transport=_transport)
+    return parse_zt_pool((d.get("data") or {}).get("pool") or [])
+
+
+# ── 深交所交易日历（a-stock-data skill §12.4）────────────────────────
+def _calendar_cache() -> Path:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    return DATA_DIR / "calendar_cache.json"
+
+
+def _month_days(year: int, month: int) -> set:
+    key = f"{year}-{month:02d}"
+    cache_path = _calendar_cache()
+    cache = json.loads(cache_path.read_text()) if cache_path.exists() else {}
+    if key in cache:
+        return set(cache[key])
+    d = _transport("https://www.szse.cn/api/report/exchange/onepersistenthour/monthList",
+                   {"month": key})
+    days = {r["jyrq"] for r in d.get("data", []) if r.get("jybz") == "1"}
+    if not days:
+        raise RuntimeError(f"深交所日历 {key} 返回空，接口可能变化")
+    cache[key] = sorted(days)
+    cache_path.write_text(json.dumps(cache))
+    return days
+
+
+def is_trading_day(d: date) -> bool:
+    return d.isoformat() in _month_days(d.year, d.month)
+
+
+def prev_trading_day(d: date) -> date:
+    d = d - timedelta(days=1)
+    while not is_trading_day(d):
+        d -= timedelta(days=1)
+    return d
