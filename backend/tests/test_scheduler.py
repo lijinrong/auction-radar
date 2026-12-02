@@ -241,3 +241,35 @@ def test_do_round_core_failure_keeps_last_good(tmp_path, monkeypatch):
     snap = live.snapshot()
     assert snap["stale"] is True and snap["health"]["tencent"] == "fail"
     assert snap["rows"] and snap["rows"][0]["code"] == "600000"   # 保留最后良好核心数据
+
+# ── 补：定版后/重启后当天数据仍可见 ──────────────────────────
+def test_rollover_restores_final_into_live(tmp_path):
+    """当天已有定版(重启场景) → 恢复进 LiveState，/api/live 继续可见。"""
+    from app.collector import LiveState
+    from app.scheduler import Scheduler
+    from app.storage import Store
+    from app.config import DEFAULT_PARAMS
+    store = Store(str(tmp_path / "t.db")); store.init_schema()
+    store.save_final("2026-12-02", "09:25:30",
+                     [{"code": "600000", "score": 88.0}], DEFAULT_PARAMS)
+    live = LiveState()
+    sched = Scheduler(store, live)
+    sched._rollover("2026-12-02")
+    assert sched.finalized_today is True
+    snap = live.snapshot()
+    assert snap["ts"] == "09:25:30" and snap["rows"][0]["code"] == "600000"
+    assert snap["stale"] is False
+
+def test_rollover_clears_yesterday_live(tmp_path):
+    """新交易日(尚无定版) → 清掉昨天的内存残留，不会拿旧行配今天的日期。"""
+    from app.collector import LiveState
+    from app.scheduler import Scheduler
+    from app.storage import Store
+    store = Store(str(tmp_path / "t.db")); store.init_schema()
+    live = LiveState()
+    live.update(33, "09:25:20", [{"code": "600000", "score": 90.0}], {"sh_main": 1},
+                {"tencent": "ok"}, False)            # 昨天的最后一轮
+    sched = Scheduler(store, live)
+    sched._rollover("2026-12-03")
+    snap = live.snapshot()
+    assert snap["rows"] == [] and snap["ts"] is None and snap["round_no"] == 0

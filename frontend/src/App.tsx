@@ -44,7 +44,7 @@ export default function App(): JSX.Element {
 
   const live = historyDate === null;
   const rows: ScoredRow[] = live ? (data?.rows ?? []) : (finalData?.rows ?? []);
-  const showFinal = live && (data?.phase === "done" || data?.phase === "finalize") && (data?.round_no ?? 0) > 0;
+  const showFinal = live && (data?.phase === "done" || data?.phase === "finalize") && rows.length > 0;
 
   const counts = useMemo(() => {
     const c: Record<string, number> = { all: rows.length, pool: 0 };

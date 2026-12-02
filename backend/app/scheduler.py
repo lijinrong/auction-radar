@@ -98,10 +98,15 @@ class Scheduler:
         self._last_core = {}
         self._preload_attempts = 0
         self._preload_degraded = False
-        # 当日已有定版（如盘中重启）→ 直接标记完成，避免 finalize 反复触发
+        # 当日已有定版（如盘中重启）→ 标记完成并把定版结果恢复进 LiveState，
+        # 让 /api/live 在定版后/重启后仍能展示当天数据；新交易日则清掉昨日内存残留
         try:
-            if self.store.get_final(today):
+            final = self.store.get_final(today)
+            if final:
                 self.finalized_today = True
+                self.live.update(0, final["ts"], final["rows"], {}, {}, False)
+            else:
+                self.live.update(0, None, [], {}, {}, False)
         except Exception:                                # noqa: BLE001
             log.exception("rollover 查询定版失败")
 

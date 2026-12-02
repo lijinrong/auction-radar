@@ -55,7 +55,7 @@ export function StatusBar({ data, error }: StatusBarProps): JSX.Element {
         </span>
         {data && (
           <span className="tabular text-xs" style={{ color: "var(--muted)" }}>
-            第 {data.round_no} 轮 · {data.ts ?? "--:--:--"}
+            {data.round_no > 0 ? `第 ${data.round_no} 轮 · ` : ""}{data.ts ?? "--:--:--"}
           </span>
         )}
       </div>
