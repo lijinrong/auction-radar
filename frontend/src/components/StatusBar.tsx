@@ -30,6 +30,13 @@ function HealthDot({ status, label }: { status: string | undefined; label: strin
   );
 }
 
+const HEALTH_LABELS: Array<[string, string]> = [
+  ["tencent", "腾讯"],
+  ["eastmoney", "东财"],
+  ["preload", "预载"],
+  ["auction_fields", "竞价字段"],
+];
+
 export function StatusBar({ data, error }: StatusBarProps): JSX.Element {
   const phase = data?.phase ?? "—";
   const isAuction = data?.phase === "auction";
@@ -62,8 +69,11 @@ export function StatusBar({ data, error }: StatusBarProps): JSX.Element {
             数据滞后
           </span>
         )}
-        <HealthDot status={data?.health?.tencent} label="腾讯" />
-        <HealthDot status={data?.health?.eastmoney} label="东财" />
+        {HEALTH_LABELS.map(([key, label]) =>
+          data?.health?.[key] ? (
+            <HealthDot key={key} status={data.health[key]} label={label} />
+          ) : null,
+        )}
         {data && (
           <span className="tabular text-xs" style={{ color: "var(--muted)" }}>
             {data.trading_day}
