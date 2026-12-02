@@ -1,11 +1,15 @@
 import type { JSX } from "react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { StatusBar } from "./components/StatusBar";
 import { BoardStatsBar } from "./components/BoardStatsBar";
 import { BoardTabs, type Tab } from "./components/BoardTabs";
 import { RankTable } from "./components/RankTable";
+import { SettingsDrawer } from "./components/SettingsDrawer";
+import { FinalBanner } from "./components/FinalBanner";
+import { HistoryPicker } from "./components/HistoryPicker";
 import { useLiveData } from "./hooks/useLiveData";
-import type { ScoredRow } from "./types";
+import { getFinal } from "./api/client";
+import type { FinalResponse, ScoredRow } from "./types";
 
 function filterRows(rows: ScoredRow[], tab: Tab): ScoredRow[] {
   if (tab === "all") return rows;
@@ -16,8 +20,32 @@ function filterRows(rows: ScoredRow[], tab: Tab): ScoredRow[] {
 export default function App(): JSX.Element {
   const { data, error } = useLiveData();
   const [tab, setTab] = useState<Tab>("all");
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [historyDate, setHistoryDate] = useState<string | null>(null);
+  const [finalData, setFinalData] = useState<FinalResponse | null>(null);
+  const [finalError, setFinalError] = useState<string | null>(null);
 
-  const rows = data?.rows ?? [];
+  useEffect(() => {
+    if (!historyDate) {
+      setFinalData(null);
+      setFinalError(null);
+      return;
+    }
+    getFinal(historyDate)
+      .then((d) => {
+        setFinalData(d);
+        setFinalError(null);
+      })
+      .catch(() => {
+        setFinalData(null);
+        setFinalError("该日无定版结果");
+      });
+  }, [historyDate]);
+
+  const live = historyDate === null;
+  const rows: ScoredRow[] = live ? (data?.rows ?? []) : (finalData?.rows ?? []);
+  const showFinal = live && (data?.phase === "done" || data?.phase === "finalize") && (data?.round_no ?? 0) > 0;
+
   const counts = useMemo(() => {
     const c: Record<string, number> = { all: rows.length, pool: 0 };
     for (const r of rows) {
@@ -29,13 +57,49 @@ export default function App(): JSX.Element {
 
   return (
     <main className="mx-auto max-w-6xl px-4 py-5">
-      <StatusBar data={data} error={error} />
-      <BoardStatsBar stats={data?.board_stats ?? {}} />
+      <div className="mb-3 flex items-center justify-between">
+        <h1 className="text-lg font-bold">竞价雷达</h1>
+        <div className="flex items-center gap-4">
+          <HistoryPicker date={historyDate} onChange={setHistoryDate} />
+          <button
+            onClick={() => setDrawerOpen(true)}
+            className="rounded-md px-3 py-1.5 text-sm"
+            style={{ background: "var(--panel-2)", border: "1px solid var(--line)" }}
+          >
+            参数
+          </button>
+        </div>
+      </div>
+
+      {live && <StatusBar data={data} error={error} />}
+      {!live && (
+        <div className="panel mb-3 flex items-center justify-between rounded-lg px-4 py-3 text-sm">
+          <span>
+            回看 <b className="tabular">{historyDate}</b>
+            <span className="ml-2 text-xs" style={{ color: "var(--muted)" }}>
+              定版于 {finalData?.ts ?? "—"}
+            </span>
+          </span>
+          {finalError && <span className="text-xs" style={{ color: "var(--up)" }}>{finalError}</span>}
+        </div>
+      )}
+      {showFinal && data && <FinalBanner ts={data.ts} count={data.rows.length} />}
+
+      <BoardStatsBar
+        stats={live ? (data?.board_stats ?? {}) : {}}
+      />
       <BoardTabs tab={tab} onChange={setTab} counts={counts as Record<Tab, number>} />
       <RankTable rows={filterRows(rows, tab)} />
+
       <footer className="mt-6 pb-4 text-center text-xs" style={{ color: "var(--muted)" }}>
-        数据来自公开行情接口，仅供个人研究参考，不构成投资建议
+        量比带 <span className="tabular">*</span> 为估算值（竞价额/昨日额×240） · 数据来自公开行情接口，仅供个人研究参考，不构成投资建议
       </footer>
+
+      <SettingsDrawer
+        open={drawerOpen}
+        onClose={() => setDrawerOpen(false)}
+        onSaved={() => void 0}
+      />
     </main>
   );
 }
