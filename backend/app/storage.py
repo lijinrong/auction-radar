@@ -3,6 +3,7 @@
 import json
 import logging
 import sqlite3
+import threading
 from pathlib import Path
 
 from app.config import DEFAULT_PARAMS, params_from_dict
@@ -27,19 +28,23 @@ def _dump(obj) -> str:
 
 
 class Store:
+    """线程安全：FastAPI 线程池端点与调度器 to_thread 共用同一实例，互斥串行。"""
+
     def __init__(self, path: str):
         Path(path).parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(path)
+        self._lock = threading.Lock()
+        self._conn = sqlite3.connect(path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
 
     def init_schema(self) -> None:
-        with self._conn:
+        with self._lock, self._conn:
             self._conn.executescript(_DDL)
 
     # ── settings ────────────────────────────────────────────────
     def get_settings(self) -> dict:
-        row = self._conn.execute(
-            "SELECT value FROM settings WHERE key='scoring'").fetchone()
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT value FROM settings WHERE key='scoring'").fetchone()
         if row is None:
             return json.loads(_dump(DEFAULT_PARAMS))     # 深拷贝
         try:
@@ -49,40 +54,44 @@ class Store:
             return json.loads(_dump(DEFAULT_PARAMS))
 
     def set_settings(self, params: dict) -> None:
-        with self._conn:
+        with self._lock, self._conn:
             self._conn.execute(
                 "INSERT OR REPLACE INTO settings VALUES ('scoring', ?)", (_dump(params),))
 
     # ── final ───────────────────────────────────────────────────
     def save_final(self, date: str, ts: str, rows: list, params: dict) -> None:
-        with self._conn:
+        with self._lock, self._conn:
             self._conn.execute(
                 "INSERT OR REPLACE INTO final VALUES (?, ?, ?, ?)",
                 (date, ts, _dump(rows), _dump(params)))
 
     def get_final(self, date: str) -> dict | None:
-        row = self._conn.execute(
-            "SELECT ts, payload, params FROM final WHERE date=?", (date,)).fetchone()
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT ts, payload, params FROM final WHERE date=?", (date,)).fetchone()
         if row is None:
             return None
         return {"ts": row["ts"], "rows": json.loads(row["payload"]),
                 "params": json.loads(row["params"])}
 
     def final_dates(self) -> list:
-        rows = self._conn.execute("SELECT date FROM final ORDER BY date DESC").fetchall()
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT date FROM final ORDER BY date DESC").fetchall()
         return [r["date"] for r in rows]
 
     # ── rounds ──────────────────────────────────────────────────
     def save_round(self, date: str, ts: str, round_no: int, rows: list, health: dict) -> None:
-        with self._conn:
+        with self._lock, self._conn:
             self._conn.execute(
                 "INSERT INTO rounds(date, ts, round_no, payload) VALUES (?, ?, ?, ?)",
                 (date, ts, round_no, _dump({"rows": rows, "health": health})))
 
     def latest_round(self, date: str) -> dict | None:
-        row = self._conn.execute(
-            "SELECT ts, round_no, payload FROM rounds WHERE date=? "
-            "ORDER BY round_no DESC LIMIT 1", (date,)).fetchone()
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT ts, round_no, payload FROM rounds WHERE date=? "
+                "ORDER BY round_no DESC LIMIT 1", (date,)).fetchone()
         if row is None:
             return None
         payload = json.loads(row["payload"])
@@ -91,19 +100,20 @@ class Store:
 
     # ── preload / stocks ────────────────────────────────────────
     def save_preload(self, date: str, payload: dict) -> None:
-        with self._conn:
+        with self._lock, self._conn:
             self._conn.execute(
                 "INSERT OR REPLACE INTO preload VALUES (?, ?)", (date, _dump(payload)))
 
     def get_preload(self, date: str) -> dict | None:
-        row = self._conn.execute(
-            "SELECT payload FROM preload WHERE date=?", (date,)).fetchone()
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT payload FROM preload WHERE date=?", (date,)).fetchone()
         return json.loads(row["payload"]) if row else None
 
     def upsert_stocks(self, rows: list) -> None:
-        from datetime import datetime, timezone, timedelta
+        from datetime import datetime, timedelta, timezone
         updated = datetime.now(timezone(timedelta(hours=8))).date().isoformat()
-        with self._conn:
+        with self._lock, self._conn:
             self._conn.executemany(
                 "INSERT OR REPLACE INTO stocks VALUES (?, ?, ?, ?, ?, ?)",
                 [(r["code"], r.get("name"), r.get("board"), r.get("prev_close"),
