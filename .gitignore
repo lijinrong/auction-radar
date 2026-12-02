@@ -1,1 +1,8 @@
-.superpowers/
+__pycache__/
+.venv/
+node_modules/
+dist/
+data/*.db
+data/*.json
+*.pyc
+.DS_Store
