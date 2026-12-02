@@ -11,10 +11,11 @@ import time
 import urllib.request
 from datetime import date, timedelta
 from pathlib import Path
+
+from app import paths
 from typing import Callable, Optional
 from urllib.parse import urlencode
 
-DATA_DIR = Path(__file__).resolve().parents[2] / "data"
 _last_call = [0.0]
 EM_MIN_INTERVAL = 1.0
 _UA = {"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36"}
@@ -71,25 +72,38 @@ def _sweep_host(url: str, _transport: Optional[Callable]) -> list:
         total = total or data.get("total", 0)
         diff = data.get("diff") or []
         for it in diff:
+            code = it.get("f12")
+            if not code or not str(code).isdigit() or len(str(code)) != 6:
+                continue                        # 畸形行不拖垮整轮
             price, prev = _num(it.get("f2")), _num(it.get("f18"))
             gap = (price / prev - 1) * 100 if price and prev else (_num(it.get("f3")) or 0.0)
-            rows.append({"code": str(it["f12"]), "name": it.get("f14", ""),
+            rows.append({"code": str(code), "name": it.get("f14") or "",
                          "price": price or 0.0, "prev_close": prev or 0.0,
                          "gap_pct": round(gap, 2),
                          "amount": _num(it.get("f6")) or 0.0,
                          "vol_ratio": _num(it.get("f10")),
                          "float_mcap": _num(it.get("f21"))})
-        if len(rows) >= total or not diff:
-            return rows
+        if not diff or len(rows) >= total:
+            break
         pn += 1
+    if not rows:
+        # data:null / total=0 / 空 diff —— 东财限流的常见形态，按失败处理而非空结果
+        raise RuntimeError(f"clist 返回空（total={total}），按失败处理")
+    return rows
 
 
 def parse_zt_pool(pool: list) -> dict:
-    """涨停池原始行 → {code: "first_board" | "lianban-N"}。"""
+    """涨停池原始行 → {code: "first_board" | "lianban-N"}；lbc 畸形按首板处理。"""
     out: dict = {}
     for p in pool:
-        lbc = p.get("lbc", 0)
-        out[p["c"]] = "first_board" if lbc <= 1 else f"lianban-{lbc}"
+        code = p.get("c")
+        if not code:
+            continue
+        try:
+            lbc = int(p.get("lbc") or 0)
+        except (TypeError, ValueError):
+            lbc = 0
+        out[code] = "first_board" if lbc <= 1 else f"lianban-{lbc}"
     return out
 
 
@@ -104,14 +118,22 @@ def zt_pool(date_yyyymmdd: str,
 
 # ── 深交所交易日历（a-stock-data skill §12.4）────────────────────────
 def _calendar_cache() -> Path:
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    return DATA_DIR / "calendar_cache.json"
+    data_dir = paths.data_dir()
+    data_dir.mkdir(parents=True, exist_ok=True)
+    return data_dir / "calendar_cache.json"
 
 
 def _month_days(year: int, month: int) -> set:
     key = f"{year}-{month:02d}"
     cache_path = _calendar_cache()
-    cache = json.loads(cache_path.read_text()) if cache_path.exists() else {}
+    cache: dict = {}
+    if cache_path.exists():
+        try:
+            loaded = json.loads(cache_path.read_text())
+            if isinstance(loaded, dict):
+                cache = loaded
+        except (ValueError, OSError):
+            cache = {}                # 缓存损坏（非原子写的残file）→ 重新拉取
     if key in cache:
         return set(cache[key])
     d = _transport("https://www.szse.cn/api/report/exchange/onepersistenthour/monthList",
@@ -120,7 +142,9 @@ def _month_days(year: int, month: int) -> set:
     if not days:
         raise RuntimeError(f"深交所日历 {key} 返回空，接口可能变化")
     cache[key] = sorted(days)
-    cache_path.write_text(json.dumps(cache))
+    tmp = cache_path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(cache))
+    tmp.replace(cache_path)           # 原子写，避免断电留下半个 JSON
     return days
 
 

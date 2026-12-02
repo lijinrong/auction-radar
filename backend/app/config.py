@@ -1,5 +1,6 @@
 # backend/app/config.py
 """评分参数：默认值 + 校验。参数经 /api/settings 持久化，前端可调。"""
+import math
 from app.boards import board_of
 
 _KEYS = {"weights", "gap_ranges", "min_amount", "min_vol_ratio", "exclude_st", "exclude_bse", "watchlist"}
@@ -21,32 +22,46 @@ DEFAULT_PARAMS = {
 }
 
 
+def _is_num(v) -> bool:
+    """数值且非 bool、非 NaN/inf。"""
+    return (isinstance(v, (int, float)) and not isinstance(v, bool)
+            and math.isfinite(v))
+
+
 def validate_params(d: dict) -> list[str]:
     errors: list[str] = []
+    if not isinstance(d, dict):
+        return ["参数必须是对象"]
     missing = _KEYS - set(d)
     if missing:
         errors.append(f"缺少键: {sorted(missing)}")
         return errors
     w = d["weights"]
-    if set(w) != _WEIGHT_KEYS:
-        errors.append(f"weights 键应为 {sorted(_WEIGHT_KEYS)}")
-    for k, v in w.items():
-        if not isinstance(v, (int, float)) or isinstance(v, bool) or v < 0:
-            errors.append(f"权重 {k} 不能为负")
-    if sum(w.values()) <= 0:
-        errors.append("权重之和必须为正")
+    if not isinstance(w, dict):
+        errors.append("weights 必须是对象")
+    else:
+        if set(w) != _WEIGHT_KEYS:
+            errors.append(f"weights 键应为 {sorted(_WEIGHT_KEYS)}")
+        for k, v in w.items():
+            if not _is_num(v) or v < 0:
+                errors.append(f"权重 {k} 必须是非负数值")
+        if _is_num(w.get("gap")) and all(_is_num(x) for x in w.values()) and sum(w.values()) <= 0:
+            errors.append("权重之和必须为正")
     gr = d["gap_ranges"]
-    if set(gr) != _BOARDS:
-        errors.append(f"gap_ranges 键应为 {sorted(_BOARDS)}")
-    for b, rng in gr.items():
-        if (not isinstance(rng, list) or len(rng) != 2
-                or any(not isinstance(x, (int, float)) or isinstance(x, bool) for x in rng)
-                or rng[0] >= rng[1] or rng[0] < 0):
-            errors.append(f"板块 {b} 的高开区间非法或倒置")
-    if not isinstance(d["min_amount"], (int, float)) or d["min_amount"] <= 0:
-        errors.append("min_amount 必须为正")
-    if not isinstance(d["min_vol_ratio"], (int, float)) or d["min_vol_ratio"] <= 0:
-        errors.append("min_vol_ratio 必须为正")
+    if not isinstance(gr, dict):
+        errors.append("gap_ranges 必须是对象")
+    else:
+        if set(gr) != _BOARDS:
+            errors.append(f"gap_ranges 键应为 {sorted(_BOARDS)}")
+        for b, rng in gr.items():
+            if (not isinstance(rng, list) or len(rng) != 2
+                    or any(not _is_num(x) for x in rng)
+                    or rng[0] >= rng[1] or rng[0] < 0):
+                errors.append(f"板块 {b} 的高开区间非法或倒置")
+    if not _is_num(d["min_amount"]) or d["min_amount"] <= 0:
+        errors.append("min_amount 必须为正数值")
+    if not _is_num(d["min_vol_ratio"]) or d["min_vol_ratio"] <= 0:
+        errors.append("min_vol_ratio 必须为正数值")
     if not isinstance(d["exclude_st"], bool) or not isinstance(d["exclude_bse"], bool):
         errors.append("exclude_st/exclude_bse 必须是布尔值")
     wl = d["watchlist"]

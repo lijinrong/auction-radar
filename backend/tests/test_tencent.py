@@ -24,3 +24,14 @@ def test_fetch_batch_injectable_transport_and_chunking():
     assert len(calls) >= 3
     assert all("qt.gtimg.cn/q=" in u for u in calls)
     assert "600519" in rows
+
+# ── I5 修复：量比 "0" 应视为缺失 ────────────────────────────
+def test_zero_vol_ratio_is_none():
+    raw = (FIX / "tencent_sample.txt").read_text()
+    lines = [l for l in raw.strip().split(";") if l.strip()]
+    parts = lines[0].split("~")
+    parts[49] = "0"
+    lines[0] = "~".join(parts)
+    rows = parse_raw(";".join(lines) + ";")
+    m = rows["600519"]
+    assert m["vol_ratio"] is None

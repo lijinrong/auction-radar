@@ -30,6 +30,10 @@ def parse_raw(text: str) -> dict:
         if len(vals) < 53:
             continue
         code = vals[2]
+        # 量比哨兵：非空字符串 "0" 为真值但语义是缺失（竞价期无分钟分母）→ 视为 None 走估算
+        vr = float(vals[49]) if vals[49] else None
+        if vr is not None and vr <= 0:
+            vr = None
         rows[code] = {
             "name": vals[1],
             "price": float(vals[3] or 0),
@@ -37,7 +41,7 @@ def parse_raw(text: str) -> dict:
             "open": float(vals[5] or 0),
             "change_pct": float(vals[32] or 0),
             "amount": float(vals[37] or 0) * 1e4,        # 万 → 元
-            "vol_ratio": float(vals[49]) if vals[49] else None,
+            "vol_ratio": vr,
             "float_mcap": float(vals[44] or 0) or None,  # 亿
         }
     return rows

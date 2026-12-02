@@ -28,3 +28,23 @@ def test_params_from_dict_roundtrip():
 def test_params_from_dict_raises():
     with pytest.raises(ValueError):
         params_from_dict({**DEFAULT_PARAMS, "min_vol_ratio": -1})
+
+# ── I4 修复：类型混淆必须 422 而非 500 ──────────────────────
+def test_rejects_non_dict_sections():
+    for key in ("weights", "gap_ranges"):
+        with pytest.raises(ValueError):
+            params_from_dict({**DEFAULT_PARAMS, key: "abc"})
+
+def test_rejects_non_numeric_weight():
+    with pytest.raises(ValueError):
+        params_from_dict({**DEFAULT_PARAMS, "weights": {**DEFAULT_PARAMS["weights"], "gap": "x"}})
+
+def test_rejects_bool_as_number():
+    with pytest.raises(ValueError):
+        params_from_dict({**DEFAULT_PARAMS, "min_amount": True})
+
+def test_rejects_nan_and_inf():
+    with pytest.raises(ValueError):
+        params_from_dict({**DEFAULT_PARAMS, "min_amount": float("nan")})
+    with pytest.raises(ValueError):
+        params_from_dict({**DEFAULT_PARAMS, "min_vol_ratio": float("inf")})

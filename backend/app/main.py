@@ -6,8 +6,8 @@
 import asyncio
 import logging
 from contextlib import asynccontextmanager
-from pathlib import Path
 
+from app import paths
 from app.api import create_app
 from app.collector import LiveState
 from app.scheduler import Scheduler
@@ -15,7 +15,8 @@ from app.storage import Store
 
 logging.basicConfig(level=logging.INFO,
                     format="%(asctime)s %(name)s %(levelname)s %(message)s")
-DATA = Path(__file__).resolve().parents[2] / "data" / "auction.db"
+# Docker 内本文件在 /app/app/main.py，parents[2]=/（卷外）→ 用 AR_DATA_DIR 显式指定
+DATA = paths.data_dir() / "auction.db"
 store = Store(str(DATA))
 store.init_schema()
 live = LiveState()

@@ -8,7 +8,7 @@ RUN npm run build
 
 # ---- 运行镜像 ----
 FROM python:3.12-slim
-ENV TZ=Asia/Shanghai PYTHONUNBUFFERED=1
+ENV TZ=Asia/Shanghai PYTHONUNBUFFERED=1 AR_DATA_DIR=/app/data
 WORKDIR /app
 COPY backend/requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt

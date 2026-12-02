@@ -22,7 +22,10 @@ def _pool_score(pool: str | None) -> float:
     if not pool:
         return 0.0
     if pool.startswith("lianban-"):
-        n = int(pool.split("-")[1])
+        try:
+            n = int(pool.split("-")[1])
+        except (IndexError, ValueError):
+            return 0.0                          # 畸形标签不崩，按无加成
         return min(40.0 + n * 20.0, 100.0)     # 2板=80, ≥3板=100
     return _POOL_SCORES.get(pool, 0.0)
 
@@ -38,7 +41,7 @@ def score_row(row: dict, params: dict) -> dict:
         reason = "amount"
     elif vr is None or vr < params["min_vol_ratio"]:
         reason = "vol_ratio"
-    elif params["exclude_st"] and "ST" in row["name"].upper():
+    elif params["exclude_st"] and "ST" in (row.get("name") or "").upper():
         reason = "st"
     elif params["exclude_bse"] and board == "bse":
         reason = "bse"

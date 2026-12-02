@@ -63,3 +63,12 @@ def test_rank_sorts_desc_and_filters():
     out = rank(rows, DEFAULT_PARAMS)
     assert [x["code"] for x in out] == ["600002", "600001"]
     assert board_stats(out) == {"sh_main": 2}
+
+# ── M2 修复：畸形 pool/名称不崩 ──────────────────────────────
+def test_pool_score_bad_format_does_not_crash():
+    assert score_row(row(pool="lianban-"), DEFAULT_PARAMS)["breakdown"]["pool"] == 0.0
+    assert score_row(row(pool="lianban-3.0"), DEFAULT_PARAMS)["breakdown"]["pool"] == 0.0
+
+def test_name_none_is_safe():
+    r = row(); r["name"] = None
+    assert score_row(r, DEFAULT_PARAMS)["reject_reason"] is None

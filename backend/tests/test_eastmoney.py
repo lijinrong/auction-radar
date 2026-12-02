@@ -59,3 +59,30 @@ def test_prev_trading_day(monkeypatch):
     monkeypatch.setattr(em, "_month_days", lambda y, m: {"2026-11-30", "2026-12-01", "2026-12-02"})
     assert em.prev_trading_day(date(2026, 12, 2)) == date(2026, 12, 1)
     assert em.prev_trading_day(date(2026, 12, 1)) == date(2026, 11, 30)
+
+# ── M1/M2 修复：空数据视为失败；畸形行不拖垮整轮 ────────────
+def test_clist_null_data_raises(monkeypatch):
+    monkeypatch.setattr(em, "_transport", lambda url, params: {"data": None})
+    with pytest.raises(RuntimeError):
+        em.clist_sweep()
+
+def test_clist_zero_total_raises(monkeypatch):
+    monkeypatch.setattr(em, "_transport", lambda url, params: {"data": {"total": 0, "diff": []}})
+    with pytest.raises(RuntimeError):
+        em.clist_sweep()
+
+def test_parse_zt_pool_guards_bad_lbc():
+    mapping = em.parse_zt_pool([{"c": "000001", "lbc": None}, {"c": "000002", "lbc": "3"},
+                                {"c": "000003"}])
+    assert mapping == {"000001": "first_board", "000002": "lianban-3", "000003": "first_board"}
+
+def test_clist_skips_rows_without_code(monkeypatch):
+    page = json.loads((FIX / "clist_page.json").read_text())
+    good = page["data"]["diff"][0]
+    page1 = {"data": {"total": 2, "diff": [{"f14": "无代码行"}, good]}}
+    page2 = {"data": {"total": 2, "diff": []}}          # 第 2 页为空 = 结束
+    def fake_transport(url, params):
+        return page1 if params["pn"] == 1 else page2
+    monkeypatch.setattr(em, "_transport", fake_transport)
+    rows = em.clist_sweep()
+    assert len(rows) == 1 and len(rows[0]["code"]) == 6

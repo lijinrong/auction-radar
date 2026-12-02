@@ -1,0 +1,9 @@
+.venv/
+node_modules/
+frontend/dist/
+data/
+.superpowers/
+.git/
+__pycache__/
+*.pyc
+.DS_Store
