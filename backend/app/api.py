@@ -58,6 +58,18 @@ def create_app(store, live) -> FastAPI:
         store.set_settings(params)
         return params
 
+    @app.get("/api/settle")
+    def api_settle(date: str | None = None):
+        d = date or _today()
+        rec = store.get_settle(d)
+        if not rec:
+            raise HTTPException(404, f"{d} 无结算记录")
+        return rec
+
+    @app.get("/api/stats")
+    def api_stats():
+        return store.get_stats()
+
     @app.get("/api/status")
     def api_status():
         snap = live.snapshot()

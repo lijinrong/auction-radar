@@ -46,3 +46,16 @@ def test_status(client):
     c, _ = client
     d = c.get("/api/status").json()
     assert "phase" in d and "health" in d and "last_round_ts" in d
+
+# ── 二期 T8：settle/stats 端点 ────────────────────────────────
+def test_settle_and_stats(client):
+    c, s = client
+    assert c.get("/api/settle").status_code == 404
+    s.save_settle("2026-12-03", "15:05:10",
+                  {"rows": [], "summary": {"n": 0, "n_buyable": 0, "win": 0, "win_rate": None,
+                                           "avg_ret": None, "limit_touch_count": 0,
+                                           "unbuyable_count": 0, "skipped": []}})
+    d = c.get("/api/settle?date=2026-12-03").json()
+    assert d["ts"] == "15:05:10" and d["date"] == "2026-12-03"
+    st = c.get("/api/stats").json()
+    assert st["days"] == 1 and "dates" in st
