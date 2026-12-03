@@ -43,6 +43,9 @@ def parse_raw(text: str) -> dict:
             "amount": float(vals[37] or 0) * 1e4,        # 万 → 元
             "vol_ratio": vr,
             "float_mcap": float(vals[44] or 0) or None,  # 亿
+            "high": float(vals[33] or 0),
+            "low": float(vals[34] or 0),
+            "limit_up": float(vals[47]) if vals[47] else None,
         }
     return rows
 

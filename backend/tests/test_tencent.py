@@ -35,3 +35,9 @@ def test_zero_vol_ratio_is_none():
     rows = parse_raw(";".join(lines) + ";")
     m = rows["600519"]
     assert m["vol_ratio"] is None
+
+def test_parse_raw_has_high_low_limit():
+    raw = (FIX / "tencent_sample.txt").read_text()
+    m = parse_raw(raw)["600519"]
+    assert m["high"] > 0 and m["low"] > 0
+    assert m["limit_up"] is None or m["limit_up"] > m["price"]
