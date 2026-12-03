@@ -55,10 +55,10 @@
 
 ### F2 题材 + 板质量 + 温度计
 
-**数据源扩展**（全部复用 a-stock-data skill 现成端点）：
+**数据源扩展**（spike 已实测可用，fixture 在 tests/fixtures/）：
 - `zt_pool` 升级为 `zt_pool_detail(date) -> {code: {...原始行}}`，原始行含 `fund`(封板资金,元)、`zbc`(炸板次数)、`fbt`(首次封板时间 HHMMSS)、`lbc`(连板数)；旧 `zt_pool` 保留为其上的薄映射（现调用方 scheduler 用新接口）。
-- 新增 `em_zb_pool(date)`（炸板池，skill §8.1 getTopicZBPool）→ 计算情绪：`break_rate = zb/(zt+zb)*100`、`max_height = max(lbc)`、`ladder {板数:家数}`。
-- 新增 `sources/ths.py::ths_limit_reason(date) -> {code: {"reason", "board_type", "seal_rate"}}`（skill §8.2 同花顺涨停揭秘）。
+- 新增 `em_zb_pool(date)`（炸板池，skill §8.1 getTopicZBPool，实测 23 只）→ 计算情绪：`break_rate = zb/(zt+zb)*100`、`max_height = max(lbc)`、`ladder {板数:家数}`。
+- 新增 `sources/ths.py::ths_limit_reason(date) -> {code: {"reason", "board_type", "seal_amount"}}`（skill §8.2 同花顺涨停揭秘；实测字段 `reason_type`(题材,83/87 有值)/`limit_up_type`(板型)/`order_amount`(封单额)/`first_limit_up_time`(unix 秒)/`open_num`(炸板)，历史日期可用）。
 
 **板质量分 `board_quality(row) ∈ [0,1]`**（纯函数）：
 - 封板时间：`fbt ≤ 09:35 → 1.0`，线性衰减至 `14:30 后 → 0.2`；
@@ -76,15 +76,15 @@
 
 ### F3 发现层备用源（同花顺强势池）
 
-**`sources/ths.py::ths_hot(date=None) -> list[sweep行]`**（skill §3.1 同花顺热点端点）：
-- 原始行含 `code/name/zhangfu(涨幅%)/chengjiaoe(成交额)`；转换为 sweep 兼容行：`{code, name, gap_pct: zhangfu, amount: chengjiaoe, price: None→0, prev_close: 0, vol_ratio: None, float_mcap: None}`；
-- `prev_close=0`/`vol_ratio=None` 均走 collector 现有回退链（preload 昨收 + 竞价额估算量比）——**注意**：ths_hot 的 chengjiaoe 在竞价时段若为竞价匹配额则估算链可用，若为 0 则量比缺失会被过滤，此行为明早实测确认。
+**Spike 实测（2026-12-03 盘中）**：三个端点全部可用，fixture 已录（`ths_hot.json`、`ths_limit.json`、`ths_limit_yday.json`、`zbpool.json`）。关键修正：**同花顺强势股接口现已只返回 名单+题材**（`code/name/reason`，涨幅/成交额字段已下线），涨停揭秘支持历史日期（83 只/昨日，题材/板型/封单齐全）。
 
-**降级逻辑（`_sweep_loop` 重构）**：
-- 东财连续失败 ≥2 次 → 当轮改拉 `ths_hot()` 成功则作为发现层数据（`health.discovery="ths"`）；东财下一轮仍会先尝试（每轮先东财后同花顺的顺序固定，东财成功即 `discovery="eastmoney"`）；两者皆败 → 沿用旧 sweep（若有）+ `discovery="fail"`。
-- `_em_fail` 语义调整为"东财连续失败次数"，同花顺失败计数独立。
+**设计（按实测修正，比原方案更干净）**：
+- `sources/ths.py::ths_hot(date=None) -> list[{code, name, reason}]`（零鉴权）；
+- 备源机制：东财连续失败 ≥2 次 → 调度器拉 `ths_hot()` 拿**强势股名单**，把名单并入**核心层**一起 `fetch_batch`（90 只 ≈ 2 个请求）——行情/金额/量比全部来自腾讯真实数据，走 core 路径的 preload 昨收回退与量比估算链，题材经 `reason` 透传展示；
+- `health.discovery`：`"eastmoney"`（sweep 正常）| `"ths"`（东财挂、同花顺名单补充中）| `"fail"`（都挂）；东财恢复自动回主源、名单退出核心池；
+- `_sweep_loop` 保持东财专责；同花顺名单拉取放在 `_do_round` 内按 60s 缓存（名单本身低频变动）。
 
-**Spike（今天，盘中即可）**：真跑 `ths_hot()`/`ths_limit_reason()`/`em_zb_pool()` 验证可用性并录 fixture 到 `tests/fixtures/`；**明早 9:20–9:25 验证**同花顺强势池在竞价时段的字段实时性（涨幅/成交额是否变动），结论追加到 `docs/m0-findings.md` 并决定主备顺序。
+**明早竞价窗口验证**：`ths_hot()` 在 9:20–9:25 是否已返回当日名单（若竞价期为空则备源对该窗口无效，结论记 `docs/m0-findings.md`，届时考虑改用东财 push2delay 或腾讯板块排行——竞价期 15 分钟延迟使其不可用，故不预先设计）。
 
 ## 4. 接口变更汇总
 
