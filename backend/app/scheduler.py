@@ -47,8 +47,8 @@ def phase_for(now: datetime, finalized_today: bool, preloaded: bool,
         return "auction"
     if not finalized_today:
         return "finalize"          # 定版无时间窗：先定版才谈结算
-    if "15:05:00" <= t <= "15:30:00" and not settled_today:
-        return "settle"
+    if t >= "15:05:00" and not settled_today:
+        return "settle"          # 行情 15:00 已定版，晚启动服务同样可补结算
     return "done"
 
 

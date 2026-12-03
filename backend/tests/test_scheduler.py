@@ -280,7 +280,8 @@ def test_phase_settle_boundaries(monkeypatch):
     assert phase_for(at(15, 4, 59), True, True) == "done"
     assert phase_for(at(15, 5, 0), True, True) == "settle"
     assert phase_for(at(15, 5, 0), True, True, settled_today=True) == "done"
-    assert phase_for(at(15, 30, 1), True, True) == "done"          # 超时放弃
+    assert phase_for(at(15, 30, 1), True, True) == "settle"        # 晚启动仍可补结算
+    assert phase_for(at(23, 0), True, True) == "settle"
     assert phase_for(at(15, 10), False, True) == "finalize"        # 未定版先定版
 
 
