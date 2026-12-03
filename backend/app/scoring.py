@@ -49,7 +49,7 @@ def score_row(row: dict, params: dict) -> dict:
     amount_s = _clamp01((math.log10(max(amount, 1)) - math.log10(_AMOUNT_LO))
                         / (math.log10(_AMOUNT_HI) - math.log10(_AMOUNT_LO))) * 100
     ratio_s = _clamp01((vr - _RATIO_LO) / (_RATIO_HI - _RATIO_LO)) * 100 if vr else 0.0
-    pool_s = _pool_score(row.get("pool"))
+    pool_s = _pool_score(row.get("pool")) * (0.8 + row.get("board_quality", 0.5) * 0.4)
     w = params["weights"]
     score = (w["gap"] * gap_s + w["amount"] * amount_s
              + w["vol_ratio"] * ratio_s + w["pool"] * pool_s) / sum(w.values())

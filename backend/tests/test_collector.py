@@ -46,3 +46,17 @@ def test_live_state_snapshot_isolated():
     snap = st.snapshot()
     snap["rows"][0]["code"] = "999999"
     assert st.snapshot()["rows"][0]["code"] == "600000"
+
+def test_merge_rows_carries_reason_and_quality():
+    preload = {"600000": {"prev_close": 10.0, "prev_amount": 3e8, "pool": "first_board",
+                          "reason": "算力", "board_quality": 0.9}}
+    sweep = [{"code": "300001", "name": "x", "price": 11.0, "prev_close": 10.0,
+              "gap_pct": 10.0, "amount": 5e7, "vol_ratio": 8.0, "float_mcap": 30.0}]
+    rows = merge_rows({}, sweep, preload, extra_meta={"300001": {"reason": "机器人"}})
+    by = {r["code"]: r for r in rows}
+    assert by["300001"]["reason"] == "机器人"          # extra_meta 优先
+    assert by["300001"]["board_quality"] == 0.5        # 无池信息缺省
+    core = {"600000": {"name": "y", "price": 10.5, "prev_close": 10.0, "open": 10.4,
+                       "change_pct": 5.0, "amount": 5e7, "vol_ratio": 8.0, "float_mcap": 1.0}}
+    rows2 = merge_rows(core, [], preload)
+    assert rows2[0]["reason"] == "算力" and rows2[0]["board_quality"] == 0.9

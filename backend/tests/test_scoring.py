@@ -72,3 +72,12 @@ def test_pool_score_bad_format_does_not_crash():
 def test_name_none_is_safe():
     r = row(); r["name"] = None
     assert score_row(r, DEFAULT_PARAMS)["reject_reason"] is None
+
+def test_board_quality_multiplier_and_regression():
+    base = row(gap_pct=7.0, amount=5e8, vol_ratio=30.0, pool="lianban-3")
+    old = score_row(base, DEFAULT_PARAMS)             # 无 board_quality 字段
+    same = score_row({**base, "board_quality": 0.5}, DEFAULT_PARAMS)
+    assert old["score"] == same["score"]              # 缺省=1.0 系数,一期不变
+    good = score_row({**base, "board_quality": 1.0}, DEFAULT_PARAMS)
+    bad = score_row({**base, "board_quality": 0.0}, DEFAULT_PARAMS)
+    assert bad["score"] < same["score"] < good["score"]

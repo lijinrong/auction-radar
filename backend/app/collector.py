@@ -12,9 +12,14 @@ def build_pool(preload: dict, watchlist: list | None) -> list:
     return sorted(codes)
 
 
-def merge_rows(core: dict, sweep: list, preload: dict) -> list:
-    """核心层（刷新快）优先，发现层补全；量比优先级：core 字段 > sweep 同股字段 > 预载估算。"""
+def merge_rows(core: dict, sweep: list, preload: dict, extra_meta: dict | None = None) -> list:
+    """核心层（刷新快）优先，发现层补全；量比优先级：core 字段 > sweep 同股字段 > 预载估算。
+
+    extra_meta：{code: {"reason": ...}}（同花顺备源名单的题材），优先于 preload 的 reason。
+    reason 只透传展示；board_quality 来自 preload（无池信息缺省 0.5）。
+    """
     sweep_vr = {s["code"]: s["vol_ratio"] for s in sweep if s.get("vol_ratio") is not None}
+    meta = extra_meta or {}
     rows: list = []
     seen: set = set()
     for code, q in core.items():
@@ -30,7 +35,9 @@ def merge_rows(core: dict, sweep: list, preload: dict) -> list:
         rows.append({"code": code, "name": q["name"], "board": board_of(code),
                      "price": q["price"], "prev_close": prev_close, "gap_pct": gap,
                      "amount": q["amount"], "vol_ratio": vr, "vol_ratio_est": est,
-                     "float_mcap": q.get("float_mcap"), "pool": prev.get("pool")})
+                     "float_mcap": q.get("float_mcap"), "pool": prev.get("pool"),
+                     "reason": meta.get(code, {}).get("reason") or prev.get("reason"),
+                     "board_quality": prev.get("board_quality", 0.5)})
         seen.add(code)
     for s in sweep:
         c = s["code"]
@@ -45,7 +52,9 @@ def merge_rows(core: dict, sweep: list, preload: dict) -> list:
                      "gap_pct": s["gap_pct"], "amount": s["amount"],
                      "vol_ratio": vr, "vol_ratio_est": est,
                      "float_mcap": s.get("float_mcap"),
-                     "pool": preload.get(c, {}).get("pool")})
+                     "pool": preload.get(c, {}).get("pool"),
+                     "reason": meta.get(c, {}).get("reason") or preload.get(c, {}).get("reason"),
+                     "board_quality": preload.get(c, {}).get("board_quality", 0.5)})
     return rows
 
 
