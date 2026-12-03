@@ -86,3 +86,38 @@ def test_clist_skips_rows_without_code(monkeypatch):
     monkeypatch.setattr(em, "_transport", fake_transport)
     rows = em.clist_sweep()
     assert len(rows) == 1 and len(rows[0]["code"]) == 6
+
+# ── 二期 T3：涨停池明细/炸板池/情绪 ──────────────────────────
+def test_zt_pool_detail_shape(monkeypatch):
+    detail = {"600000": {"pool": "lianban-3", "lbc": 3, "fund": 8e8, "zbc": 0, "fbt": 93500},
+              "600001": {"pool": "first_board", "lbc": 1, "fund": None, "zbc": None, "fbt": None}}
+    monkeypatch.setattr(em, "_transport",
+                        lambda url, params: {"data": {"pool": [
+                            {"c": "600000", "lbc": 3, "fund": 8e8, "zbc": 0, "fbt": 93500},
+                            {"c": "600001", "lbc": 1},
+                            {"c": "600002", "lbc": "x"}]}})
+    m = em.zt_pool_detail("20261202")
+    assert m["600000"]["fund"] == 8e8 and m["600000"]["zbc"] == 0
+    assert m["600001"] == {"pool": "first_board", "lbc": 1, "fund": None, "zbc": None, "fbt": None}
+    assert m["600002"]["lbc"] == 0                     # 畸形 lbc 容错
+
+def test_zt_pool_backcompat(monkeypatch):
+    monkeypatch.setattr(em, "_transport",
+                        lambda url, params: {"data": {"pool": [{"c": "600000", "lbc": 2}]}})
+    assert em.zt_pool("20261202") == {"600000": "lianban-2"}
+
+def test_market_sentiment_shape(monkeypatch):
+    detail = {"600000": {"pool": "lianban-3", "lbc": 3, "fund": 1e8, "zbc": 0, "fbt": 93500},
+              "600001": {"pool": "first_board", "lbc": 1, "fund": 5e7, "zbc": 1, "fbt": 145500}}
+    monkeypatch.setattr(em, "zt_pool_detail", lambda d, _transport=None: detail)
+    monkeypatch.setattr(em, "em_zb_pool", lambda d, _transport=None: 1)
+    s = em.market_sentiment("20261202")
+    assert s["zt_count"] == 2 and s["zb_count"] == 1
+    assert s["break_rate"] == round(1 / 3 * 100, 1)
+    assert s["max_height"] == 3 and s["ladder"] == {"1": 1, "3": 1}
+
+def test_market_sentiment_failure_returns_none(monkeypatch):
+    def boom(d, _t=None):
+        raise RuntimeError("down")
+    monkeypatch.setattr(em, "zt_pool_detail", boom)
+    assert em.market_sentiment("20261202") is None

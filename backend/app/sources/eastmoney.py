@@ -107,13 +107,67 @@ def parse_zt_pool(pool: list) -> dict:
     return out
 
 
-def zt_pool(date_yyyymmdd: str,
-            _transport: Optional[Callable] = None) -> dict:
+def zt_pool_detail(date_yyyymmdd: str,
+                   _transport: Optional[Callable] = None) -> dict:
+    """涨停池明细：{code: {"pool","lbc","fund"(封板资金元),"zbc"(炸板次数),"fbt"(首封HHMMSS)}}。"""
     d = em_get("https://push2ex.eastmoney.com/getTopicZTPool",
                {"ut": "7eea3edcaed734bea9cbfc24409ed989", "dpt": "wz.ztzt",
                 "Pageindex": 0, "pagesize": 10000, "sort": "fbt:asc", "date": date_yyyymmdd},
                _transport=_transport)
-    return parse_zt_pool((d.get("data") or {}).get("pool") or [])
+    out: dict = {}
+    for p in (d.get("data") or {}).get("pool") or []:
+        code = p.get("c")
+        if not code:
+            continue
+        try:
+            lbc = int(p.get("lbc") or 0)
+        except (TypeError, ValueError):
+            lbc = 0
+        fund, zbc, fbt = p.get("fund"), p.get("zbc"), p.get("fbt")
+        out[code] = {
+            "pool": "first_board" if lbc <= 1 else f"lianban-{lbc}",
+            "lbc": lbc,
+            "fund": float(fund) if isinstance(fund, (int, float)) else None,
+            "zbc": int(zbc) if isinstance(zbc, (int, float)) else None,
+            "fbt": int(fbt) if isinstance(fbt, (int, float)) else None,
+        }
+    return out
+
+
+def zt_pool(date_yyyymmdd: str,
+            _transport: Optional[Callable] = None) -> dict:
+    """兼容映射：{code: pool 标签}。"""
+    return {c: v["pool"] for c, v in zt_pool_detail(date_yyyymmdd, _transport=_transport).items()}
+
+
+def em_zb_pool(date_yyyymmdd: str,
+               _transport: Optional[Callable] = None) -> int:
+    """炸板池数量（情绪温度计用，push2ex 子域）。"""
+    d = em_get("https://push2ex.eastmoney.com/getTopicZBPool",
+               {"ut": "7eea3edcaed734bea9cbfc24409ed989", "dpt": "wz.ztzt",
+                "Pageindex": 0, "pagesize": 10000, "sort": "fbt:asc", "date": date_yyyymmdd},
+               _transport=_transport)
+    return len((d.get("data") or {}).get("pool") or [])
+
+
+def market_sentiment(date_yyyymmdd: str,
+                     _transport: Optional[Callable] = None):
+    """打板情绪：炸板率/最高板/连板梯队。任一接口失败返回 None（不阻塞预载）。"""
+    try:
+        detail = zt_pool_detail(date_yyyymmdd, _transport=_transport)
+        zb = em_zb_pool(date_yyyymmdd, _transport=_transport)
+    except Exception:                                    # noqa: BLE001
+        return None
+    zt = len(detail)
+    if zt + zb == 0:
+        return None
+    ladder: dict = {}
+    for v in detail.values():
+        ladder[str(v["lbc"])] = ladder.get(str(v["lbc"]), 0) + 1
+    return {"break_rate": round(zb / (zt + zb) * 100, 1),
+            "max_height": max((v["lbc"] for v in detail.values()), default=0),
+            "ladder": dict(sorted(ladder.items(), key=lambda kv: int(kv[0]))),
+            "zt_count": zt, "zb_count": zb}
 
 
 # ── 深交所交易日历（a-stock-data skill §12.4）────────────────────────
