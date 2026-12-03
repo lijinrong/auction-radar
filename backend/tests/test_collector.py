@@ -60,3 +60,17 @@ def test_merge_rows_carries_reason_and_quality():
                        "change_pct": 5.0, "amount": 5e7, "vol_ratio": 8.0, "float_mcap": 1.0}}
     rows2 = merge_rows(core, [], preload)
     assert rows2[0]["reason"] == "算力" and rows2[0]["board_quality"] == 0.9
+
+
+def test_merge_rows_carries_history_factors():
+    preload = {"600000": {"prev_close": 10.0, "prev_amount": 3e8, "ma20r": 4.2, "prev5": 6.0,
+                          "theme": "机器人", "theme_cnt": 7, "theme_streak": 2}}
+    core = {"600000": {"name": "y", "price": 10.5, "prev_close": 10.0, "open": 10.4,
+                       "change_pct": 5.0, "amount": 5e7, "vol_ratio": 8.0, "float_mcap": 1.0}}
+    r = merge_rows(core, [], preload)[0]
+    assert (r["ma20r"], r["prev5"], r["theme"], r["theme_cnt"], r["theme_streak"],
+            r["prev_amount"]) == (4.2, 6.0, "机器人", 7, 2, 3e8)
+    sweep_only = merge_rows({}, [{"code": "300001", "name": "x", "price": 11.0, "prev_close": 10.0,
+                                  "gap_pct": 5.0, "amount": 5e7, "vol_ratio": 8.0,
+                                  "float_mcap": 30.0}], {})[0]
+    assert sweep_only["ma20r"] is None and sweep_only["theme_cnt"] is None

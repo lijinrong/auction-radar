@@ -80,3 +80,27 @@ def test_get_stats_empty(tmp_path):
     st = make_store(tmp_path).get_stats()
     assert st["days"] == 0 and st["win_rate"] is None and st["avg_ret"] is None
     assert st["best"] is None and st["worst"] is None
+
+
+def test_daily_cache_roundtrip_and_prune(tmp_path):
+    s = Store(str(tmp_path / "t.db")); s.init_schema()
+    assert s.get_daily("closes", "2026-12-01") is None
+    s.put_daily("closes", "2026-12-01", {"600000": 10.0})
+    s.put_daily("closes", "2026-12-02", {"600000": 10.5})
+    assert s.get_daily("closes", "2026-12-02") == {"600000": 10.5}
+    s.prune_daily("closes", "2026-12-02")
+    assert s.get_daily("closes", "2026-12-01") is None
+    assert s.get_daily("closes", "2026-12-02") is not None
+
+
+def test_legacy_settings_migrated_on_read(tmp_path):
+    import json
+    from app.config import LEGACY_WEIGHTS
+    s = Store(str(tmp_path / "t.db")); s.init_schema()
+    legacy = {k: v for k, v in DEFAULT_PARAMS.items()
+              if k not in ("exclude_downtrend", "rally_threshold", "min_prev_amount")}
+    legacy["weights"] = dict(LEGACY_WEIGHTS)
+    with s._conn:
+        s._conn.execute("INSERT INTO settings VALUES ('scoring', ?)", (json.dumps(legacy),))
+    got = s.get_settings()
+    assert got["weights"] == DEFAULT_PARAMS["weights"] and got["exclude_downtrend"] is True

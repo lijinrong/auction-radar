@@ -29,19 +29,29 @@ function ScoreCell({ score }: { score: number }): JSX.Element {
 }
 
 function Breakdown({ row }: { row: ScoredRow }): JSX.Element {
-  const items: Array<[string, number]> = [
-    ["高开", row.breakdown.gap],
-    ["金额", row.breakdown.amount],
-    ["量比", row.breakdown.vol_ratio],
-    ["池", row.breakdown.pool],
+  const b = row.breakdown;
+  const items: Array<[string, number | undefined]> = [
+    ["主线", b.theme],
+    ["池", b.pool],
+    ["趋势", b.trend],
+    ["高开", b.gap],
+    ["金额", b.amount],
+    ["量比", b.vol_ratio],
   ];
+  const pct = (v: number | null | undefined) => (v == null ? "—" : `${v > 0 ? "+" : ""}${v.toFixed(1)}%`);
   return (
-    <div className="flex gap-6 px-4 py-2 text-xs" style={{ background: "var(--panel-2)", color: "var(--muted)" }}>
-      {items.map(([label, v]) => (
+    <div className="flex flex-wrap gap-x-6 gap-y-1 px-4 py-2 text-xs" style={{ background: "var(--panel-2)", color: "var(--muted)" }}>
+      {items.filter(([, v]) => v != null).map(([label, v]) => (
         <span key={label} className="tabular">
-          {label}强度 <b style={{ color: "var(--text)" }}>{v.toFixed(0)}</b>
+          {label} <b style={{ color: "var(--text)" }}>{(v as number).toFixed(0)}</b>
         </span>
       ))}
+      <span className="tabular">MA20 偏离 {pct(row.ma20r)} · 近5日 {pct(row.prev5)}</span>
+      {row.theme && (
+        <span>
+          题材 {row.theme}（昨日涨停 {row.theme_cnt ?? 0} 只{row.theme_streak ? `，连续 ${row.theme_streak} 天` : ""}）
+        </span>
+      )}
       <span className="tabular">现价 {row.price.toFixed(2)} · 昨收 {row.prev_close.toFixed(2)}</span>
     </div>
   );
@@ -84,6 +94,15 @@ export function RankTable({ rows }: RankTableProps): JSX.Element {
                   <div>
                     <span className="tabular mr-2" style={{ color: "var(--muted)" }}>{r.code}</span>
                     <span>{r.name}</span>
+                    {r.theme && (r.theme_cnt ?? 0) >= 3 && (
+                      <span
+                        className="ml-2 rounded px-1.5 py-0.5 text-xs"
+                        style={{ background: "rgba(242,54,69,.12)", color: "var(--up)" }}
+                        title={`所属题材昨日涨停 ${r.theme_cnt} 只`}
+                      >
+                        主线·{r.theme}
+                      </span>
+                    )}
                   </div>
                   {r.reason && (
                     <div className="text-xs" style={{ color: "var(--muted)" }}>{r.reason}</div>
@@ -97,7 +116,14 @@ export function RankTable({ rows }: RankTableProps): JSX.Element {
                     {BOARD_LABEL[r.board] ?? r.board}
                   </span>
                 </td>
-                <td className="px-2 py-2 text-right"><GapCell pct={r.gap_pct} /></td>
+                <td className="px-2 py-2 text-right">
+                  <GapCell pct={r.gap_pct} />
+                  {r.rel_gap != null && Math.abs(r.rel_gap - r.gap_pct) >= 0.05 && (
+                    <div className="tabular text-xs" style={{ color: "var(--muted)" }}>
+                      超大盘 {r.rel_gap > 0 ? "+" : ""}{r.rel_gap.toFixed(2)}
+                    </div>
+                  )}
+                </td>
                 <td className="tabular px-2 py-2 text-right">{formatAmount(r.amount)}</td>
                 <td className="tabular px-2 py-2 text-right">
                   {r.vol_ratio?.toFixed(1) ?? "—"}

@@ -19,6 +19,8 @@ def _fake_calendar(monkeypatch):
     days = {"2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04"}
     monkeypatch.setattr("app.scheduler.is_trading_day",
                         lambda d: d.isoformat() in days)
+    from datetime import timedelta
+    monkeypatch.setattr("app.scheduler.prev_trading_day", lambda d: d - timedelta(days=1))
 
 
 def test_phases_on_trading_day():
@@ -386,8 +388,8 @@ def test_do_round_ths_fallback_merges_into_core(tmp_path, monkeypatch):
         assert "300760" in codes                        # 名单并入了核心 fetch
         return {"600000": {"name": "浦发银行", "price": 10.5, "prev_close": 10.0, "open": 10.4,
                            "change_pct": 5.0, "amount": 5e7, "vol_ratio": 8.0, "float_mcap": 100.0},
-                "300760": {"name": "备源股", "price": 22.0, "prev_close": 20.0, "open": 21.0,
-                           "change_pct": 10.0, "amount": 4e7, "vol_ratio": 9.0, "float_mcap": 30.0}}
+                "300760": {"name": "备源股", "price": 21.0, "prev_close": 20.0, "open": 21.0,
+                           "change_pct": 5.0, "amount": 4e7, "vol_ratio": 9.0, "float_mcap": 30.0}}
     monkeypatch.setattr("app.scheduler.fetch_batch", fake_fetch)
     monkeypatch.setattr("app.scheduler._now", lambda: at(9, 22))
     sched._sweep = []
@@ -398,3 +400,94 @@ def test_do_round_ths_fallback_merges_into_core(tmp_path, monkeypatch):
     assert "300760" in by and by["300760"]["reason"] == "机器人"
     assert snap["health"]["discovery"] == "ths"
     assert snap["sentiment"] is None                    # 未预载时为 None 不崩
+
+
+# ── 三期：历史因子预载 + 大盘基准 ─────────────────────────────
+def test_preload_attaches_trend_and_theme(tmp_path, monkeypatch):
+    from app.collector import LiveState
+    from app.scheduler import Scheduler
+    from app.storage import Store
+    store = Store(str(tmp_path / "t.db")); store.init_schema()
+    sched = Scheduler(store, LiveState())
+    _patch_enrich(monkeypatch)
+    monkeypatch.setattr("app.scheduler._now", lambda: at(9, 15))
+    sched._do_preload()
+    p = sched.preload["600000"]
+    assert p["ma20r"] == 0.0 and p["prev5"] == 0.0     # 21 天同价
+    assert p["theme"] == "算力" and p["theme_cnt"] == 1
+    assert sched.market_sample == ["600000"]
+    assert store.get_daily("closes", "2026-12-01") == {"600000": 10.0}
+    # 第二次预载走缓存，不再下载
+    monkeypatch.setattr("app.scheduler.load_prev_day",
+                        lambda d: (_ for _ in ()).throw(AssertionError("should hit cache"))
+                        if d != "2026-12-01" else {"600000": {"name": "甲", "prev_close": 10.0,
+                                                               "prev_amount": 3e8}})
+    sched._do_preload()
+    assert sched.preload["600000"]["ma20r"] == 0.0
+
+
+def test_preload_history_failure_is_neutral(tmp_path, monkeypatch):
+    from app.collector import LiveState
+    from app.scheduler import Scheduler
+    from app.storage import Store
+    store = Store(str(tmp_path / "t.db")); store.init_schema()
+    sched = Scheduler(store, LiveState())
+    _patch_enrich(monkeypatch)
+    monkeypatch.setattr(Scheduler, "_warm_history",
+                        lambda self, b: (_ for _ in ()).throw(RuntimeError("x")))
+    monkeypatch.setattr("app.scheduler._now", lambda: at(9, 15))
+    sched._do_preload()
+    assert sched.preloaded is True
+    assert sched.preload["600000"]["ma20r"] is None and sched.preload["600000"]["theme"] is None
+
+
+def test_do_round_measures_market_and_filters_rally(tmp_path, monkeypatch):
+    import time as _t
+    sched, live = _mk_sched(tmp_path)
+    sched.preload["600001"] = {"prev_close": 10.0, "prev_amount": 3e8, "pool": None, "ma20r": 1.0}
+    sched.market_sample = [f"{i:06d}" for i in range(100, 160)]
+    q = lambda gap: {"name": "s", "price": 10.0 * (1 + gap / 100), "prev_close": 10.0,
+                     "open": 10.0, "change_pct": gap, "amount": 5e7, "vol_ratio": 8.0,
+                     "float_mcap": 100.0}
+
+    def fake_fetch(codes):
+        if codes and codes[0] == "000100":
+            return {c: q(1.2) for c in codes}         # 大盘样本普涨 1.2%
+        return {"600000": q(5.0), "600001": q(5.0)}
+    monkeypatch.setattr("app.scheduler.fetch_batch", fake_fetch)
+    monkeypatch.setattr("app.scheduler._now", lambda: at(9, 22))
+    sched._sweep = []
+    sched._sweep_ts = _t.time()
+    sched._do_round()
+    snap = live.snapshot()
+    assert snap["market"] == {"gap": 1.2, "rally": True, "threshold": 0.8}
+    assert [r["code"] for r in snap["rows"]] == ["600000"]   # 600001 非强势被普涨日过滤
+    assert snap["rows"][0]["rel_gap"] == 3.8
+
+
+def test_trading_days_back_falls_back_to_weekdays(tmp_path, monkeypatch):
+    from app.collector import LiveState
+    from app.scheduler import Scheduler
+    from app.storage import Store
+    store = Store(str(tmp_path / "t.db")); store.init_schema()
+    sched = Scheduler(store, LiveState())
+    monkeypatch.setattr("app.scheduler.prev_trading_day",
+                        lambda d: (_ for _ in ()).throw(RuntimeError("szse down")))
+    monkeypatch.setattr("app.scheduler._now", lambda: at(9, 15))     # 周三
+    assert sched._trading_days_back(4) == ["2026-11-26", "2026-11-27", "2026-11-30", "2026-12-01"]
+
+
+def test_rollover_restores_board_stats_and_market(tmp_path):
+    from app.collector import LiveState
+    from app.scheduler import Scheduler
+    from app.storage import Store
+    from app.config import DEFAULT_PARAMS
+    store = Store(str(tmp_path / "t.db")); store.init_schema()
+    mk = {"gap": 1.1, "rally": True, "threshold": 0.8}
+    store.save_final("2026-12-02", "09:25:30",
+                     [{"code": "600000", "board": "sh_main"}, {"code": "300001", "board": "chinext"}],
+                     {**DEFAULT_PARAMS, "market": mk})
+    live = LiveState()
+    Scheduler(store, live)._rollover("2026-12-02")
+    snap = live.snapshot()
+    assert snap["board_stats"] == {"sh_main": 1, "chinext": 1} and snap["market"] == mk

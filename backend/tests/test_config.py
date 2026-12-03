@@ -48,3 +48,28 @@ def test_rejects_nan_and_inf():
         params_from_dict({**DEFAULT_PARAMS, "min_amount": float("nan")})
     with pytest.raises(ValueError):
         params_from_dict({**DEFAULT_PARAMS, "min_vol_ratio": float("inf")})
+
+
+# ── 三期：新键校验 + 旧存档迁移 ──────────────────────────────
+def test_rejects_bad_new_keys():
+    for k, v in (("exclude_downtrend", "yes"), ("rally_threshold", 0), ("min_prev_amount", -1)):
+        assert validate_params({**DEFAULT_PARAMS, k: v}) != []
+
+
+def test_migrate_legacy_defaults_to_new():
+    from app.config import LEGACY_GAP_RANGES, LEGACY_WEIGHTS, migrate_params
+    old = {k: v for k, v in DEFAULT_PARAMS.items()
+           if k not in ("exclude_downtrend", "rally_threshold", "min_prev_amount")}
+    old = {**old, "weights": dict(LEGACY_WEIGHTS), "gap_ranges": dict(LEGACY_GAP_RANGES),
+           "watchlist": ["600000"]}
+    m = params_from_dict(migrate_params(old))
+    assert m["weights"] == DEFAULT_PARAMS["weights"]
+    assert m["gap_ranges"] == DEFAULT_PARAMS["gap_ranges"]
+    assert m["watchlist"] == ["600000"]               # 用户数据保留
+
+
+def test_migrate_keeps_user_custom_weights():
+    from app.config import migrate_params
+    custom = {**DEFAULT_PARAMS, "weights": {"gap": 50, "amount": 10, "vol_ratio": 10, "pool": 30}}
+    m = params_from_dict(migrate_params(custom))
+    assert m["weights"]["gap"] == 50 and m["weights"]["theme"] == DEFAULT_PARAMS["weights"]["theme"]

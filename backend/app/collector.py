@@ -12,6 +12,14 @@ def build_pool(preload: dict, watchlist: list | None) -> list:
     return sorted(codes)
 
 
+_HIST_KEYS = ("prev_amount", "ma20r", "prev5", "theme", "theme_cnt", "theme_streak")
+
+
+def _hist(prev: dict) -> dict:
+    """预载里的历史因子（三期：趋势/主线/昨额），缺失为 None —— 评分按中性处理。"""
+    return {k: prev.get(k) for k in _HIST_KEYS}
+
+
 def merge_rows(core: dict, sweep: list, preload: dict, extra_meta: dict | None = None) -> list:
     """核心层（刷新快）优先，发现层补全；量比优先级：core 字段 > sweep 同股字段 > 预载估算。
 
@@ -37,7 +45,7 @@ def merge_rows(core: dict, sweep: list, preload: dict, extra_meta: dict | None =
                      "amount": q["amount"], "vol_ratio": vr, "vol_ratio_est": est,
                      "float_mcap": q.get("float_mcap"), "pool": prev.get("pool"),
                      "reason": meta.get(code, {}).get("reason") or prev.get("reason"),
-                     "board_quality": prev.get("board_quality", 0.5)})
+                     "board_quality": prev.get("board_quality", 0.5), **_hist(prev)})
         seen.add(code)
     for s in sweep:
         c = s["code"]
@@ -54,7 +62,8 @@ def merge_rows(core: dict, sweep: list, preload: dict, extra_meta: dict | None =
                      "float_mcap": s.get("float_mcap"),
                      "pool": preload.get(c, {}).get("pool"),
                      "reason": meta.get(c, {}).get("reason") or preload.get(c, {}).get("reason"),
-                     "board_quality": preload.get(c, {}).get("board_quality", 0.5)})
+                     "board_quality": preload.get(c, {}).get("board_quality", 0.5),
+                     **_hist(preload.get(c, {}))})
     return rows
 
 
@@ -63,13 +72,14 @@ class LiveState:
 
     def __init__(self) -> None:
         self._snap = {"round_no": 0, "ts": None, "rows": [], "board_stats": {},
-                      "health": {}, "stale": False, "sentiment": None}
+                      "health": {}, "stale": False, "sentiment": None, "market": None}
 
     def update(self, round_no: int, ts: str, ranked: list, stats: dict,
-               health: dict, stale: bool, sentiment: dict | None = None) -> None:
+               health: dict, stale: bool, sentiment: dict | None = None,
+               market: dict | None = None) -> None:
         self._snap = {"round_no": round_no, "ts": ts, "rows": ranked,
                       "board_stats": stats, "health": health, "stale": stale,
-                      "sentiment": sentiment}
+                      "sentiment": sentiment, "market": market}
 
     def snapshot(self) -> dict:
         return copy.deepcopy(self._snap)

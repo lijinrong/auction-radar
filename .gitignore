@@ -6,3 +6,5 @@ data/*.db
 data/*.json
 *.pyc
 .DS_Store
+research/data/
+research/*.log

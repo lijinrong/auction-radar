@@ -12,9 +12,30 @@ export interface ScoredRow {
   pool: string | null;
   reason?: string | null;
   board_quality?: number;
+  ma20r?: number | null;
+  prev5?: number | null;
+  theme?: string | null;
+  theme_cnt?: number | null;
+  theme_streak?: number | null;
+  rel_gap?: number;
   score: number;
-  breakdown: { gap: number; amount: number; vol_ratio: number; pool: number };
+  breakdown: Breakdown;
   reject_reason: string | null;
+}
+
+export interface Breakdown {
+  gap: number;
+  amount: number;
+  vol_ratio: number;
+  pool: number;
+  theme?: number;
+  trend?: number;
+}
+
+export interface MarketState {
+  gap: number;
+  rally: boolean;
+  threshold: number;
 }
 
 export interface LiveResponse {
@@ -27,23 +48,27 @@ export interface LiveResponse {
   board_stats: Record<string, number>;
   rows: ScoredRow[];
   sentiment?: Sentiment | null;
+  market?: MarketState | null;
 }
 
 export interface Params {
-  weights: { gap: number; amount: number; vol_ratio: number; pool: number };
+  weights: { gap: number; amount: number; vol_ratio: number; pool: number; theme: number; trend: number };
   gap_ranges: Record<string, [number, number]>;
   min_amount: number;
   min_vol_ratio: number;
   exclude_st: boolean;
   exclude_bse: boolean;
   watchlist: string[];
+  exclude_downtrend: boolean;
+  rally_threshold: number;
+  min_prev_amount: number;
 }
 
 export interface FinalResponse {
   date: string;
   ts: string;
   rows: ScoredRow[];
-  params: Params;
+  params: Params & { market?: MarketState | null };
 }
 
 export interface Sentiment {
