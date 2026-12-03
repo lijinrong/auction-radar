@@ -20,6 +20,8 @@ CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS preload(date TEXT PRIMARY KEY, payload TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS stocks(
   code TEXT PRIMARY KEY, name TEXT, board TEXT, prev_close REAL, prev_amount REAL, updated TEXT);
+CREATE TABLE IF NOT EXISTS settle(
+  date TEXT PRIMARY KEY, ts TEXT NOT NULL, payload TEXT NOT NULL);
 """
 
 
@@ -118,3 +120,56 @@ class Store:
                 "INSERT OR REPLACE INTO stocks VALUES (?, ?, ?, ?, ?, ?)",
                 [(r["code"], r.get("name"), r.get("board"), r.get("prev_close"),
                   r.get("prev_amount"), updated) for r in rows])
+
+    # ── settle / stats（二期）──────────────────────────────────
+    def save_settle(self, date: str, ts: str, payload: dict) -> None:
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT OR REPLACE INTO settle VALUES (?, ?, ?)",
+                (date, ts, _dump(payload)))
+
+    def get_settle(self, date: str) -> dict | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT ts, payload FROM settle WHERE date=?", (date,)).fetchone()
+        if row is None:
+            return None
+        payload = json.loads(row["payload"])
+        return {"date": date, "ts": row["ts"], **payload}
+
+    def settle_dates(self) -> list:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT date FROM settle ORDER BY date DESC").fetchall()
+        return [r["date"] for r in rows]
+
+    def get_stats(self) -> dict:
+        """跨日聚合：win_rate=Σwin/Σn_buyable，avg_ret=各日均值的均值，cum_ret=各日均值求和。"""
+        dates = self.settle_dates()
+        buy_rets: list = []
+        total = wins = touch = unbuy = 0
+        per_day: list = []
+        for d in dates:
+            rec = self.get_settle(d)
+            if not rec:
+                continue
+            s = rec["summary"]
+            per_day.append({"date": d, "avg_ret": s.get("avg_ret")})
+            if s.get("n_buyable"):
+                buy_rets.append(s["avg_ret"])
+                wins += s["win"]
+                total += s["n_buyable"]
+            touch += s.get("limit_touch_count", 0)
+            unbuy += s.get("unbuyable_count", 0)
+        ranked = [p for p in per_day if p["avg_ret"] is not None]
+        best = max(ranked, key=lambda p: p["avg_ret"]) if ranked else None
+        worst = min(ranked, key=lambda p: p["avg_ret"]) if ranked else None
+        return {
+            "days": len(per_day), "total": total,
+            "win_rate": round(wins / total * 100, 1) if total else None,
+            "avg_ret": round(sum(buy_rets) / len(buy_rets), 2) if buy_rets else None,
+            "cum_ret": round(sum(buy_rets), 2) if buy_rets else None,
+            "limit_touch_rate": round(touch / total * 100, 1) if total else None,
+            "unbuyable_count": unbuy,
+            "best": best, "worst": worst, "dates": dates,
+        }

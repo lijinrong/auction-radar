@@ -48,3 +48,35 @@ def test_preload_and_stocks(tmp_path):
                       "prev_close": 10.0, "prev_amount": 1e8}])
     n = s._conn.execute("SELECT COUNT(*) FROM stocks").fetchone()[0]
     assert n == 1
+
+# ── 二期 T5：settle 存储与聚合 ────────────────────────────────
+def _payload(avg):
+    return {"rows": [{"code": "600000", "ret_pct": avg, "unbuyable": False,
+                      "limit_touch": avg > 5}],
+            "summary": {"n": 1, "n_buyable": 1, "win": 1 if avg > 0 else 0,
+                        "win_rate": 100.0 if avg > 0 else 0.0, "avg_ret": avg,
+                        "limit_touch_count": 1 if avg > 5 else 0, "unbuyable_count": 0,
+                        "skipped": []}}
+
+def test_settle_roundtrip_and_dates(tmp_path):
+    s = make_store(tmp_path)
+    assert s.get_settle("2026-12-03") is None
+    s.save_settle("2026-12-03", "15:05:10", _payload(2.0))
+    rec = s.get_settle("2026-12-03")
+    assert rec["summary"]["avg_ret"] == 2.0 and rec["ts"] == "15:05:10"
+    assert s.settle_dates() == ["2026-12-03"]
+
+def test_get_stats_aggregation(tmp_path):
+    s = make_store(tmp_path)
+    s.save_settle("2026-12-03", "15:05:10", _payload(2.0))
+    s.save_settle("2026-12-04", "15:05:10", _payload(-1.0))
+    st = s.get_stats()
+    assert st["days"] == 2 and st["total"] == 2
+    assert st["win_rate"] == 50.0 and st["avg_ret"] == 0.5 and st["cum_ret"] == 1.0
+    assert st["best"]["date"] == "2026-12-03" and st["worst"]["date"] == "2026-12-04"
+    assert st["dates"] == ["2026-12-04", "2026-12-03"]   # settle_dates 倒序
+
+def test_get_stats_empty(tmp_path):
+    st = make_store(tmp_path).get_stats()
+    assert st["days"] == 0 and st["win_rate"] is None and st["avg_ret"] is None
+    assert st["best"] is None and st["worst"] is None
