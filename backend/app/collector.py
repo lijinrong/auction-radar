@@ -63,12 +63,13 @@ class LiveState:
 
     def __init__(self) -> None:
         self._snap = {"round_no": 0, "ts": None, "rows": [], "board_stats": {},
-                      "health": {}, "stale": False}
+                      "health": {}, "stale": False, "sentiment": None}
 
     def update(self, round_no: int, ts: str, ranked: list, stats: dict,
-               health: dict, stale: bool) -> None:
+               health: dict, stale: bool, sentiment: dict | None = None) -> None:
         self._snap = {"round_no": round_no, "ts": ts, "rows": ranked,
-                      "board_stats": stats, "health": health, "stale": stale}
+                      "board_stats": stats, "health": health, "stale": stale,
+                      "sentiment": sentiment}
 
     def snapshot(self) -> dict:
         return copy.deepcopy(self._snap)

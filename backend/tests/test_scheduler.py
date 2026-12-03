@@ -273,3 +273,127 @@ def test_rollover_clears_yesterday_live(tmp_path):
     sched._rollover("2026-12-03")
     snap = live.snapshot()
     assert snap["rows"] == [] and snap["ts"] is None and snap["round_no"] == 0
+
+# ── 二期 T7：settle 相位/预载增强/备源 ────────────────────────
+def test_phase_settle_boundaries(monkeypatch):
+    monkeypatch.setattr("app.scheduler.is_trading_day", lambda d: True)
+    assert phase_for(at(15, 4, 59), True, True) == "done"
+    assert phase_for(at(15, 5, 0), True, True) == "settle"
+    assert phase_for(at(15, 5, 0), True, True, settled_today=True) == "done"
+    assert phase_for(at(15, 30, 1), True, True) == "done"          # 超时放弃
+    assert phase_for(at(15, 10), False, True) == "finalize"        # 未定版先定版
+
+
+def test_do_settle_persists(tmp_path, monkeypatch):
+    from app.collector import LiveState
+    from app.scheduler import Scheduler
+    from app.storage import Store
+    from app.config import DEFAULT_PARAMS
+    store = Store(str(tmp_path / "t.db")); store.init_schema()
+    store.save_final("2026-12-03", "09:25:35",
+                     [{"code": "600000", "name": "甲", "pool": "lianban-3"}], DEFAULT_PARAMS)
+    sched = Scheduler(store, LiveState())
+    monkeypatch.setattr("app.scheduler.fetch_batch",
+                        lambda codes: {"600000": {"name": "甲", "price": 10.5, "prev_close": 10.0,
+                                                  "open": 10.0, "change_pct": 5.0, "amount": 1e7,
+                                                  "vol_ratio": None, "float_mcap": 1.0,
+                                                  "high": 10.6, "low": 9.9, "limit_up": 11.0}})
+    monkeypatch.setattr("app.scheduler._now", lambda: at(15, 6, day=3))
+    sched._do_settle()
+    assert sched.settled_today is True
+    rec = store.get_settle("2026-12-03")
+    assert rec["rows"][0]["ret_pct"] == 5.0
+
+
+def test_do_settle_skips_when_no_final(tmp_path, monkeypatch):
+    from app.collector import LiveState
+    from app.scheduler import Scheduler
+    from app.storage import Store
+    store = Store(str(tmp_path / "t.db")); store.init_schema()
+    sched = Scheduler(store, LiveState())
+    monkeypatch.setattr("app.scheduler._now", lambda: at(15, 6, day=3))
+    sched._do_settle()
+    assert sched.settled_today is True and store.get_settle("2026-12-03") is None
+
+
+def _patch_enrich(monkeypatch, ths=None, sentiment=None):
+    monkeypatch.setattr("app.scheduler.load_prev_day",
+                        lambda d: {"600000": {"name": "甲", "prev_close": 10.0,
+                                              "prev_amount": 3e8}})
+    monkeypatch.setattr("app.scheduler.zt_pool_detail",
+                        lambda d, _transport=None: {"600000": {"pool": "lianban-3", "lbc": 3,
+                                                               "fund": 8e8, "zbc": 0,
+                                                               "fbt": 93500}})
+    if ths is None:
+        monkeypatch.setattr("app.scheduler.ths_limit_reason",
+                            lambda d, _transport=None: {"600000": {"reason": "算力",
+                                                                   "board_type": "换手板",
+                                                                   "seal_amount": 6e6}})
+    else:
+        monkeypatch.setattr("app.scheduler.ths_limit_reason", ths)
+    if sentiment is None:
+        monkeypatch.setattr("app.scheduler.market_sentiment",
+                            lambda d, _transport=None: {"break_rate": 20.0, "max_height": 5,
+                                                        "ladder": {"3": 1}, "zt_count": 1,
+                                                        "zb_count": 0})
+    else:
+        monkeypatch.setattr("app.scheduler.market_sentiment", sentiment)
+
+
+def test_preload_enriches_quality_reason_sentiment(tmp_path, monkeypatch):
+    from app.collector import LiveState
+    from app.scheduler import Scheduler
+    from app.storage import Store
+    store = Store(str(tmp_path / "t.db")); store.init_schema()
+    sched = Scheduler(store, LiveState())
+    _patch_enrich(monkeypatch)
+    monkeypatch.setattr("app.scheduler._now", lambda: at(9, 15))
+    sched._do_preload()
+    p = sched.preload["600000"]
+    assert p["pool"] == "lianban-3" and p["board_quality"] == 1.0
+    assert p["reason"] == "算力"
+    assert sched.sentiment["max_height"] == 5
+
+
+def test_preload_tolerates_ths_and_sentiment_failure(tmp_path, monkeypatch):
+    from app.collector import LiveState
+    from app.scheduler import Scheduler
+    from app.storage import Store
+    store = Store(str(tmp_path / "t.db")); store.init_schema()
+    sched = Scheduler(store, LiveState())
+
+    def boom(d, _transport=None):
+        raise RuntimeError("ths down")
+    _patch_enrich(monkeypatch, ths=boom, sentiment=boom)
+    monkeypatch.setattr("app.scheduler._now", lambda: at(9, 15))
+    sched._do_preload()
+    assert sched.preloaded is True                      # 不阻塞
+    p = sched.preload["600000"]
+    assert p["reason"] is None and p["board_quality"] == 1.0
+    assert sched.sentiment is None
+
+
+def test_do_round_ths_fallback_merges_into_core(tmp_path, monkeypatch):
+    import time as _t
+    sched, live = _mk_sched(tmp_path)
+    sched._em_fail = 3                                  # 东财挂 → 触发备源
+    monkeypatch.setattr("app.scheduler.ths_hot",
+                        lambda date=None: [{"code": "300760", "name": "备源股",
+                                            "reason": "机器人"}])
+
+    def fake_fetch(codes):
+        assert "300760" in codes                        # 名单并入了核心 fetch
+        return {"600000": {"name": "浦发银行", "price": 10.5, "prev_close": 10.0, "open": 10.4,
+                           "change_pct": 5.0, "amount": 5e7, "vol_ratio": 8.0, "float_mcap": 100.0},
+                "300760": {"name": "备源股", "price": 22.0, "prev_close": 20.0, "open": 21.0,
+                           "change_pct": 10.0, "amount": 4e7, "vol_ratio": 9.0, "float_mcap": 30.0}}
+    monkeypatch.setattr("app.scheduler.fetch_batch", fake_fetch)
+    monkeypatch.setattr("app.scheduler._now", lambda: at(9, 22))
+    sched._sweep = []
+    sched._sweep_ts = _t.time()
+    sched._do_round()
+    snap = live.snapshot()
+    by = {r["code"]: r for r in snap["rows"]}
+    assert "300760" in by and by["300760"]["reason"] == "机器人"
+    assert snap["health"]["discovery"] == "ths"
+    assert snap["sentiment"] is None                    # 未预载时为 None 不崩
