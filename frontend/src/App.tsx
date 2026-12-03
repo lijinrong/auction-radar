@@ -7,6 +7,8 @@ import { RankTable } from "./components/RankTable";
 import { SettingsDrawer } from "./components/SettingsDrawer";
 import { FinalBanner } from "./components/FinalBanner";
 import { HistoryPicker } from "./components/HistoryPicker";
+import { SentimentBar } from "./components/SentimentBar";
+import { ReviewPanel } from "./components/ReviewPanel";
 import { useLiveData } from "./hooks/useLiveData";
 import { getFinal } from "./api/client";
 import type { FinalResponse, ScoredRow } from "./types";
@@ -21,6 +23,7 @@ export default function App(): JSX.Element {
   const { data, error } = useLiveData();
   const [tab, setTab] = useState<Tab>("all");
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [mode, setMode] = useState<"live" | "review">("live");
   const [historyDate, setHistoryDate] = useState<string | null>(null);
   const [finalData, setFinalData] = useState<FinalResponse | null>(null);
   const [finalError, setFinalError] = useState<string | null>(null);
@@ -59,8 +62,22 @@ export default function App(): JSX.Element {
     <main className="mx-auto max-w-6xl px-4 py-5">
       <div className="mb-3 flex items-center justify-between">
         <h1 className="text-lg font-bold">竞价雷达</h1>
-        <div className="flex items-center gap-4">
-          <HistoryPicker date={historyDate} onChange={setHistoryDate} />
+        <div className="flex items-center gap-2">
+          {(["live", "review"] as const).map((m) => (
+            <button
+              key={m}
+              onClick={() => setMode(m)}
+              className="rounded-md px-3 py-1.5 text-sm"
+              style={{
+                background: mode === m ? "var(--panel-2)" : "transparent",
+                color: mode === m ? "var(--text)" : "var(--muted)",
+                borderBottom: mode === m ? "2px solid var(--accent)" : "2px solid transparent",
+              }}
+            >
+              {m === "live" ? "实时" : "复盘"}
+            </button>
+          ))}
+          {mode === "live" && <HistoryPicker date={historyDate} onChange={setHistoryDate} />}
           <button
             onClick={() => setDrawerOpen(true)}
             className="rounded-md px-3 py-1.5 text-sm"
@@ -71,7 +88,12 @@ export default function App(): JSX.Element {
         </div>
       </div>
 
-      {live && <StatusBar data={data} error={error} />}
+      {mode === "review" ? (
+        <ReviewPanel onBack={() => setMode("live")} />
+      ) : (
+        <>
+          <SentimentBar data={data} />
+          {live && <StatusBar data={data} error={error} />}
       {!live && (
         <div className="panel mb-3 flex items-center justify-between rounded-lg px-4 py-3 text-sm">
           <span>
@@ -89,7 +111,9 @@ export default function App(): JSX.Element {
         stats={live ? (data?.board_stats ?? {}) : {}}
       />
       <BoardTabs tab={tab} onChange={setTab} counts={counts as Record<Tab, number>} />
-      <RankTable rows={filterRows(rows, tab)} />
+          <RankTable rows={filterRows(rows, tab)} />
+        </>
+      )}
 
       <footer className="mt-6 pb-4 text-center text-xs" style={{ color: "var(--muted)" }}>
         量比带 <span className="tabular">*</span> 为估算值（竞价额/昨日额×240） · 数据来自公开行情接口，仅供个人研究参考，不构成投资建议

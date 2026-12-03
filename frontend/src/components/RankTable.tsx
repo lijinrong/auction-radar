@@ -81,8 +81,13 @@ export function RankTable({ rows }: RankTableProps): JSX.Element {
               >
                 <td className="px-4 py-2"><ScoreCell score={r.score} /></td>
                 <td className="px-2 py-2">
-                  <span className="tabular mr-2" style={{ color: "var(--muted)" }}>{r.code}</span>
-                  <span>{r.name}</span>
+                  <div>
+                    <span className="tabular mr-2" style={{ color: "var(--muted)" }}>{r.code}</span>
+                    <span>{r.name}</span>
+                  </div>
+                  {r.reason && (
+                    <div className="text-xs" style={{ color: "var(--muted)" }}>{r.reason}</div>
+                  )}
                 </td>
                 <td className="px-2 py-2">
                   <span

@@ -33,6 +33,7 @@ function HealthDot({ status, label }: { status: string | undefined; label: strin
 const HEALTH_LABELS: Array<[string, string]> = [
   ["tencent", "腾讯"],
   ["eastmoney", "东财"],
+  ["discovery", "发现源"],
   ["preload", "预载"],
   ["auction_fields", "竞价字段"],
 ];

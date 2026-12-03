@@ -29,3 +29,14 @@ export const putSettings = (p: Params): Promise<Params> =>
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(p),
   }).then((r) => json(r)) as Promise<Params>;
+
+import type { SettleResponse, StatsResponse } from "../types";
+
+export const getSettle = (date?: string): Promise<SettleResponse> =>
+  fetch(`/api/settle${date ? `?date=${date}` : ""}`).then((r) => {
+    if (r.status === 404) return Promise.reject(new Error("404"));
+    return json(r);
+  }) as Promise<SettleResponse>;
+
+export const getStats = (): Promise<StatsResponse> =>
+  fetch("/api/stats").then((r) => json(r)) as Promise<StatsResponse>;
