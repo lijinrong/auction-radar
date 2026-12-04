@@ -11,7 +11,7 @@ import { SentimentBar } from "./components/SentimentBar";
 import { ReviewPanel } from "./components/ReviewPanel";
 import { useLiveData } from "./hooks/useLiveData";
 import { getFinal } from "./api/client";
-import type { FinalResponse, ScoredRow } from "./types";
+import type { FinalResponse, LiveResponse, ScoredRow } from "./types";
 
 function filterRows(rows: ScoredRow[], tab: Tab): ScoredRow[] {
   if (tab === "all") return rows;
@@ -92,7 +92,10 @@ export default function App(): JSX.Element {
         <ReviewPanel onBack={() => setMode("live")} />
       ) : (
         <>
-          <SentimentBar data={data} />
+          {/* 回看时用定版当时的大盘基准；昨日情绪只对实时有意义 */}
+          <SentimentBar
+            data={live ? data : finalData ? ({ market: finalData.params.market ?? null } as LiveResponse) : null}
+          />
           {live && <StatusBar data={data} error={error} />}
       {!live && (
         <div className="panel mb-3 flex items-center justify-between rounded-lg px-4 py-3 text-sm">
@@ -108,7 +111,7 @@ export default function App(): JSX.Element {
       {showFinal && data && <FinalBanner ts={data.ts} count={data.rows.length} />}
 
       <BoardStatsBar
-        stats={live ? (data?.board_stats ?? {}) : {}}
+        stats={live ? (data?.board_stats ?? {}) : counts}
       />
       <BoardTabs tab={tab} onChange={setTab} counts={counts as Record<Tab, number>} />
           <RankTable rows={filterRows(rows, tab)} />

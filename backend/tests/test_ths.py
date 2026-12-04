@@ -37,3 +37,31 @@ def test_ths_limit_reason_missing_reason_is_none():
     d["data"]["info"] = d["data"]["info"][:1] + [{"code": "300001", "name": "x"}]
     m = ths_limit_reason("20261202", _transport=lambda url, params: d)
     assert m["300001"]["reason"] is None
+
+
+def test_ths_limit_reason_paginates():
+    d = json.loads((FIX / "ths_limit_yday.json").read_text())
+    p1 = json.loads(json.dumps(d)); p2 = json.loads(json.dumps(d))
+    p1["data"]["info"] = [{"code": "600001", "reason_type": "A"}]
+    p2["data"]["info"] = [{"code": "600002", "reason_type": "B"}]
+    for p in (p1, p2):
+        p["data"]["page"] = {"limit": 200, "total": 2, "count": 2, "page": 1}
+    calls = []
+
+    def tr(url, params):
+        calls.append(params["page"])
+        return p1 if params["page"] == 1 else p2
+    m = ths_limit_reason("20261130", _transport=tr)
+    assert calls == [1, 2] and set(m) == {"600001", "600002"}
+
+
+def test_default_transport_appends_query_with_ampersand(monkeypatch):
+    from app.sources import ths as m
+    seen = {}
+
+    class R:
+        def read(self):
+            return b'{"data": {"info": [], "page": {"count": 1}}}'
+    monkeypatch.setattr(m.urllib.request, "urlopen", lambda req, timeout: seen.setdefault("u", req.full_url) and R())
+    m.ths_limit_reason("20261202")
+    assert seen["u"].count("?") == 1 and "&date=20261202" in seen["u"]

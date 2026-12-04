@@ -124,11 +124,11 @@ export function SettingsDrawer({ open, onClose, onSaved }: SettingsDrawerProps):
 
             <fieldset>
               <legend className="mb-2">权重（合计不必为 100，按比例归一）</legend>
-              {(["gap", "amount", "vol_ratio", "pool"] as const).map((k) => (
+              {(["theme", "pool", "trend", "gap", "amount", "vol_ratio"] as const).map((k) => (
                 <label key={k} className="mb-2 block">
                   <div className="mb-1 flex justify-between text-xs">
                     <span style={{ color: "var(--muted)" }}>
-                      {{ gap: "高开", amount: "金额", vol_ratio: "量比", pool: "池加成" }[k]}
+                      {{ gap: "高开(相对大盘)", amount: "金额", vol_ratio: "量比", pool: "昨涨停池", theme: "题材主线", trend: "趋势" }[k]}
                     </span>
                     <span className="tabular">{params.weights[k]}</span>
                   </div>
@@ -160,6 +160,42 @@ export function SettingsDrawer({ open, onClose, onSaved }: SettingsDrawerProps):
                 排除北交所
               </label>
             </div>
+
+            <fieldset className="space-y-3">
+              <legend className="mb-2">强弱过滤</legend>
+              <label className="flex items-center gap-2 text-xs">
+                <input
+                  type="checkbox" checked={params.exclude_downtrend}
+                  onChange={(e) => set({ exclude_downtrend: e.target.checked })}
+                  style={{ accentColor: "var(--accent)" }}
+                />
+                过滤下降趋势（MA20 下方 3% 以上，昨涨停除外）
+              </label>
+              <label className="block">
+                <div className="mb-1 flex justify-between text-xs">
+                  <span style={{ color: "var(--muted)" }}>普涨日阈值（大盘竞价高开中位）</span>
+                  <span className="tabular">{params.rally_threshold.toFixed(1)}%</span>
+                </div>
+                <input
+                  type="range" min={0.3} max={3} step={0.1}
+                  value={params.rally_threshold}
+                  onChange={(e) => set({ rally_threshold: Number(e.target.value) })}
+                  className="w-full" style={{ accentColor: "var(--accent)" }}
+                />
+              </label>
+              <label className="block">
+                <div className="mb-1 flex justify-between text-xs">
+                  <span style={{ color: "var(--muted)" }}>昨日成交额下限</span>
+                  <span className="tabular">{(params.min_prev_amount / 1e8).toFixed(1)} 亿</span>
+                </div>
+                <input
+                  type="range" min={0} max={10} step={0.5}
+                  value={params.min_prev_amount / 1e8}
+                  onChange={(e) => set({ min_prev_amount: Number(e.target.value) * 1e8 })}
+                  className="w-full" style={{ accentColor: "var(--accent)" }}
+                />
+              </label>
+            </fieldset>
 
             <label className="block">
               <div className="mb-1 text-xs" style={{ color: "var(--muted)" }}>自选股（逗号分隔 6 位代码）</div>

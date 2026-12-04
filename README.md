@@ -33,6 +33,24 @@ cd frontend && npm i && npm run dev                # 前端 dev，已代理 /api
 - **竞价字段口径**：见 `docs/m0-findings.md` 的实测记录与验收清单；
 - **数据源健康**：页面右上角两个指示灯，绿=正常、黄=降级、红=失败；黄条"数据滞后"表示本轮采集失败、显示的是上一轮数据。
 
+## 因子研究与回测（research/）
+
+评分因子的依据来自历史回补 + 分桶研究，脚本都在 `scripts/`，产出在 `research/`（原始数据 `research/data/` 不入库）：
+
+```bash
+python3 scripts/backfill_history.py          # 回补全市场日K(腾讯/新浪轮换) + 同花顺涨停原因，可断点续跑
+python3 scripts/fetch_sectors.py             # 新浪申万二级/概念成分（仅研究用）
+python3 scripts/analyze_factors.py 22        # 单因子分桶 → research/factor_report.md
+python3 scripts/analyze_gap_types.py 22      # 高开归因(大盘/板块/个股/趋势) → gap_types_report.md
+python3 scripts/analyze_theme_ths.py 22      # 题材主线(同花顺口径) → theme_ths_report.md
+.venv/bin/python scripts/backtest_scoring.py <旧版scoring.py> 22   # 生产评分代码回测 → backtest_report.md
+```
+
+三期评分：主线（所属同花顺题材昨日涨停家数+持续性）/ 昨涨停池（首板最优）/ 趋势（MA20+近5日）/
+相对大盘高开（区间中段满分）/ 竞价金额 / 量比；硬过滤新增下降趋势、普涨日弱势、昨日成交额。
+大盘基准 = 每轮约 300 只样本股的竞价高开中位；趋势/主线所需的 20 日历史按日缓存在 `daily_cache` 表，
+盘后自动补齐，首次部署当天若补不齐则按中性处理。
+
 ## 已知边界（本期不做）
 
 盘中跟踪、消息推送、历史回测、多用户/权限、付费数据源。

@@ -6,7 +6,7 @@ import sqlite3
 import threading
 from pathlib import Path
 
-from app.config import DEFAULT_PARAMS, params_from_dict
+from app.config import DEFAULT_PARAMS, migrate_params, params_from_dict
 
 log = logging.getLogger("storage")
 
@@ -22,6 +22,8 @@ CREATE TABLE IF NOT EXISTS stocks(
   code TEXT PRIMARY KEY, name TEXT, board TEXT, prev_close REAL, prev_amount REAL, updated TEXT);
 CREATE TABLE IF NOT EXISTS settle(
   date TEXT PRIMARY KEY, ts TEXT NOT NULL, payload TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS daily_cache(
+  kind TEXT NOT NULL, date TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(kind, date));
 """
 
 
@@ -50,7 +52,7 @@ class Store:
         if row is None:
             return json.loads(_dump(DEFAULT_PARAMS))     # 深拷贝
         try:
-            return params_from_dict(json.loads(row["value"]))
+            return params_from_dict(migrate_params(json.loads(row["value"])))
         except (ValueError, json.JSONDecodeError) as e:
             log.warning("settings 损坏(%s)，回退默认参数", e)
             return json.loads(_dump(DEFAULT_PARAMS))
@@ -59,6 +61,22 @@ class Store:
         with self._lock, self._conn:
             self._conn.execute(
                 "INSERT OR REPLACE INTO settings VALUES ('scoring', ?)", (_dump(params),))
+
+    # ── daily_cache：按日缓存的历史数据（closes=日收盘 / ths=同花顺涨停原因）──
+    def put_daily(self, kind: str, date: str, payload) -> None:
+        with self._lock, self._conn:
+            self._conn.execute("INSERT OR REPLACE INTO daily_cache VALUES (?, ?, ?)",
+                               (kind, date, _dump(payload)))
+
+    def get_daily(self, kind: str, date: str):
+        with self._lock:
+            row = self._conn.execute("SELECT payload FROM daily_cache WHERE kind=? AND date=?",
+                                     (kind, date)).fetchone()
+        return json.loads(row["payload"]) if row else None
+
+    def prune_daily(self, kind: str, keep_from: str) -> None:
+        with self._lock, self._conn:
+            self._conn.execute("DELETE FROM daily_cache WHERE kind=? AND date<?", (kind, keep_from))
 
     # ── final ───────────────────────────────────────────────────
     def save_final(self, date: str, ts: str, rows: list, params: dict) -> None:

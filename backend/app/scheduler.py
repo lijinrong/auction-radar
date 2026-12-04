@@ -13,10 +13,11 @@
 import asyncio
 import logging
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from app.collector import LiveState, build_pool, merge_rows
+from app.factors import market_gap, pick_sample, theme_features, trend_features
 from app.quality import board_quality
 from app.scoring import board_stats, rank
 from app.settle import settle_rows
@@ -57,6 +58,9 @@ class Scheduler:
     SWEEP_PERIOD = 75           # 秒：发现层最小周期间隔（一轮实测 60~80s）
     PRELOAD_MAX_ATTEMPTS = 3    # 预载连续失败阈值，超过则降级
     SWEEP_STALE_FACTOR = 2      # sweep 年龄超过 sweep_period×2 视为陈旧
+    HIST_DAYS = 21              # 日收盘历史（MA20 需 20 根）
+    THEME_DAYS = 20             # 同花顺涨停原因回看天数（个股题材归属）
+    PRELOAD_HIST_BUDGET = 150   # 预载窗口内补历史的时间预算(秒)，不足部分盘后补
 
     def __init__(self, store, live: LiveState, sweep_period: float | None = None):
         self.store, self.live = store, live
@@ -76,6 +80,9 @@ class Scheduler:
         self.sentiment: dict | None = None
         self._ths_meta_cache: dict | None = None
         self._ths_ts = 0.0
+        self.market_sample: list = []
+        self.market: dict | None = None
+        self._warm_day: str | None = None
 
     # ── 主循环 ─────────────────────────────────────────────────
     async def run_forever(self) -> None:
@@ -96,6 +103,9 @@ class Scheduler:
                     await asyncio.to_thread(self._do_finalize)
                 elif phase == "settle":
                     await asyncio.to_thread(self._do_settle)
+                elif phase in ("idle", "done", "off") and self._warm_day != today:
+                    self._warm_day = today               # 每天最多一次，失败也不重试刷屏
+                    await asyncio.to_thread(self._warm_history, 900)
             except Exception:                            # noqa: BLE001 — 相位失败不退出循环
                 log.exception("scheduler cycle failed")
             await asyncio.sleep(5)
@@ -117,13 +127,17 @@ class Scheduler:
         self.sentiment = None
         self._ths_meta_cache = None
         self._ths_ts = 0.0
+        self.market_sample = []
+        self.market = None
         # 当日已有定版（如盘中重启）→ 标记完成并把定版结果恢复进 LiveState，
         # 让 /api/live 在定版后/重启后仍能展示当天数据；新交易日则清掉昨日内存残留
         try:
             final = self.store.get_final(today)
             if final:
                 self.finalized_today = True
-                self.live.update(0, final["ts"], final["rows"], {}, {}, False)
+                self.market = (final.get("params") or {}).get("market")
+                self.live.update(0, final["ts"], final["rows"], board_stats(final["rows"]), {},
+                                 False, market=self.market)
             else:
                 self.live.update(0, None, [], {}, {}, False)
         except Exception:                                # noqa: BLE001
@@ -157,6 +171,56 @@ class Scheduler:
             elapsed = time.time() - t0
             await asyncio.sleep(max(self.sweep_period - elapsed, 5))
 
+    # ── 历史因子（趋势/主线）──────────────────────────────────
+    def _trading_days_back(self, n: int) -> list:
+        """截至上一交易日的最近 n 个交易日，升序 ISO 日期。"""
+        d, out = _now().date(), []
+        for _ in range(n):
+            try:
+                d = prev_trading_day(d)
+            except Exception:                            # noqa: BLE001 — 日历不可达：退化为工作日
+                d -= timedelta(days=1)
+                while d.weekday() >= 5:
+                    d -= timedelta(days=1)
+            out.append(d.isoformat())
+        return out[::-1]
+
+    def _warm_history(self, budget_s: float) -> tuple:
+        """补齐 daily_cache 里的日收盘与同花顺涨停原因（按日缓存，增量下载）。
+
+        返回 (closes 列表, ths 列表)，均按日期升序、只含已有数据的日子。
+        超出时间预算就停，缺的部分下次（盘后/明天预载）再补。
+        """
+        t0 = time.time()
+        days = self._trading_days_back(max(self.HIST_DAYS, self.THEME_DAYS))
+        closes, ths = [], []
+        for d in days:
+            c = self.store.get_daily("closes", d)
+            if c is None and time.time() - t0 < budget_s:
+                try:
+                    c = {k: v["prev_close"] for k, v in load_prev_day(d).items()}
+                    self.store.put_daily("closes", d, c)
+                except Exception:                        # noqa: BLE001
+                    log.warning("历史收盘 %s 下载失败", d)
+            if c:
+                closes.append(c)
+        for d in days[-self.THEME_DAYS:]:
+            r = self.store.get_daily("ths", d)
+            if r is None and time.time() - t0 < budget_s:
+                try:
+                    r = {k: v["reason"] for k, v in ths_limit_reason(d.replace("-", "")).items()}
+                    self.store.put_daily("ths", d, r)
+                except Exception:                        # noqa: BLE001
+                    log.warning("同花顺涨停原因 %s 拉取失败", d)
+            if r is not None:
+                ths.append(r)
+        if days:
+            self.store.prune_daily("closes", days[0])
+            self.store.prune_daily("ths", days[0])
+        log.info("history warm: closes %d/%d days, ths %d/%d days (%.0fs)",
+                 len(closes), len(days), len(ths), self.THEME_DAYS, time.time() - t0)
+        return closes, ths
+
     # ── 各相位（sync，经 to_thread 调用）──────────────────────
     def _do_preload(self) -> None:
         try:
@@ -175,20 +239,38 @@ class Scheduler:
                 log.warning("情绪预载失败，置空")
             if self.sentiment is None:
                 log.warning("情绪为空(preload 继续)")
+            # 昨日收盘与涨停原因已在手，先入缓存，再补齐其余历史（有时间预算）
+            self.store.put_daily("closes", prev.isoformat(),
+                                 {k: v["prev_close"] for k, v in pkg.items()})
+            if reasons:
+                self.store.put_daily("ths", prev.isoformat(),
+                                     {k: v.get("reason") for k, v in reasons.items()})
+            try:
+                closes, ths_days = self._warm_history(self.PRELOAD_HIST_BUDGET)
+            except Exception:                            # noqa: BLE001 — 历史因子缺失不阻塞预载
+                log.exception("历史因子补齐失败，趋势/主线按中性处理")
+                closes, ths_days = [], []
+            trend = trend_features(closes)
+            theme = theme_features(ths_days)
             self.preload = {}
             for c, v in pkg.items():
                 d = detail.get(c, {})
                 self.preload[c] = {
+                    "name": v.get("name"),
                     "prev_close": v["prev_close"], "prev_amount": v["prev_amount"],
                     "pool": d.get("pool"),
                     "board_quality": board_quality(d.get("fbt"), d.get("zbc"), d.get("fund")),
                     "reason": (reasons.get(c) or {}).get("reason"),
+                    **(trend.get(c) or {"ma20r": None, "prev5": None}),
+                    **(theme.get(c) or {"theme": None, "theme_cnt": None, "theme_streak": None}),
                 }
+            self.market_sample = pick_sample(self.preload)
             self.store.save_preload(_now().date().isoformat(), self.preload)
             self.preloaded = True
             self._preload_degraded = False
-            log.info("preload done: %d stocks, %d pooled, sentiment=%s (%s)",
-                     len(pkg), len(detail), self.sentiment is not None, prev)
+            log.info("preload done: %d stocks, %d pooled, sentiment=%s, hist closes=%d ths=%d (%s)",
+                     len(pkg), len(detail), self.sentiment is not None, len(closes),
+                     len(ths_days), prev)
         except Exception:                                # noqa: BLE001 — I6: 降级而非阻塞
             self._preload_attempts += 1
             log.exception("preload 失败(第 %d 次)", self._preload_attempts)
@@ -210,6 +292,20 @@ class Scheduler:
         except Exception:                                # noqa: BLE001
             log.warning("同花顺强势名单拉取失败")
         return self._ths_meta_cache or {}
+
+    def _measure_market(self, params: dict) -> dict | None:
+        """样本股竞价高开中位 = 大盘基准；失败/样本不足返回 None（不做普涨日判定）。"""
+        if not self.market_sample:
+            return None
+        try:
+            mg = market_gap(fetch_batch(self.market_sample))
+        except Exception:                                # noqa: BLE001
+            log.warning("大盘样本拉取失败")
+            return self.market                           # 沿用上一轮
+        if mg is None:
+            return None
+        return {"gap": mg, "rally": mg >= params["rally_threshold"],
+                "threshold": params["rally_threshold"]}
 
     def _do_round(self) -> None:
         ts = _now().strftime("%H:%M:%S")                # 轮次开始时刻（核心数据新鲜度锚点）
@@ -241,11 +337,13 @@ class Scheduler:
         any_amount = any(q.get("amount", 0) > 0 for q in core.values()) if core else bool(sweep)
         health["auction_fields"] = "unknown" if (in_auction and not any_amount) else "ok"
         stale = core_failed or (sweep_stale and not meta)
+        self.market = self._measure_market(params)
+        mg = self.market["gap"] if self.market else None
         rows = merge_rows(core, sweep or [], self.preload, extra_meta=meta)
-        ranked = rank(rows, params)
+        ranked = rank(rows, params, mg)
         self.round_no += 1
         self.live.update(self.round_no, ts, ranked, board_stats(ranked), health, stale,
-                         sentiment=self.sentiment)
+                         sentiment=self.sentiment, market=self.market)
         self.store.save_round(_now().date().isoformat(), ts, self.round_no, ranked, health)
 
     def _do_finalize(self) -> None:
@@ -265,12 +363,16 @@ class Scheduler:
             params = self.store.get_settings()
             codes = build_pool(self.preload, params["watchlist"])
             core = fetch_batch(codes)
-            ranked = rank(merge_rows(core, self._sweep or [], self.preload), params)
+            self.market = self._measure_market(params) or self.market
+            mg = self.market["gap"] if self.market else None
+            ranked = rank(merge_rows(core, self._sweep or [], self.preload), params, mg)
             if ranked:
                 snap = {"ts": _now().strftime("%H:%M:%S"), "rows": ranked}
         except Exception:                                # noqa: BLE001
             log.exception("定版重取失败，退回最后轮次快照")
-        self.store.save_final(today, snap["ts"], snap["rows"], self.store.get_settings())
+        # 定版时的大盘基准随参数一起存，复盘/重启恢复时可见当日是否普涨日
+        self.store.save_final(today, snap["ts"], snap["rows"],
+                              {**self.store.get_settings(), "market": self.market})
         self.finalized_today = True
         log.info("finalized: %d rows", len(snap["rows"]))
 
